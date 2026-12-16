@@ -1,0 +1,6 @@
+{
+  "name": "Smart Error Notebook (SEN)",
+  "description": "Sổ tay lỗi sai thông minh giúp hiểu tận gốc lỗi sai, rèn tư duy giải bài, so sánh phương pháp tối ưu và ôn tập ghi nhớ bền vững cùng Gemini AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
