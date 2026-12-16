@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, ArrowRight, Bookmark, Compass, Link2, Plus, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Bookmark, Compass, Link2, Plus, Trash2, X } from 'lucide-react';
 import type { ErrorRecord, MethodLibraryItem, SubjectConfig } from '../types/sen';
 import { detectCrossRecordInsights } from '../utils/notebookLogic';
 import { MathText } from './MathText';
@@ -12,6 +12,7 @@ interface ThinkingLabViewProps {
   onDismissInsight: (id: string) => void;
   onOpenRecord: (id: string) => void;
   onAddMethod: (method: MethodLibraryItem) => void;
+  onDeleteMethod?: (id: string) => Promise<void>;
   onLinkMethodToError: (methodId: string, errorId: string) => void;
 }
 
@@ -25,11 +26,14 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
   onDismissInsight,
   onOpenRecord,
   onAddMethod,
+  onDeleteMethod,
   onLinkMethodToError,
 }) => {
   const [activeTab, setActiveTab] = useState<LabTab>('patterns');
   const [subjectFilter, setSubjectFilter] = useState('all');
   const [showAddMethod, setShowAddMethod] = useState(false);
+  const [confirmDeleteMethodId, setConfirmDeleteMethodId] = useState<string | null>(null);
+  const [deletingMethod, setDeletingMethod] = useState(false);
 
   // Add method form
   const [mTitle, setMTitle] = useState('');
@@ -136,10 +140,21 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
     setActiveTab('library');
   };
 
+  const handleConfirmDeleteMethod = async () => {
+    if (!confirmDeleteMethodId || !onDeleteMethod) return;
+    setDeletingMethod(true);
+    try {
+      await onDeleteMethod(confirmDeleteMethodId);
+      setConfirmDeleteMethodId(null);
+    } finally {
+      setDeletingMethod(false);
+    }
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#E7E5D8]">
-        <div>
+        <div className="min-w-0">
           <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#173D24]">
             Phòng tư duy
           </h1>
@@ -148,12 +163,12 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
           <select
             aria-label="Lọc theo môn học trong Phòng tư duy"
             value={subjectFilter}
             onChange={(e) => setSubjectFilter(e.target.value)}
-            className="px-3 py-2 text-sm bg-[#FAFAEF] border border-[#E7E5D8] rounded-lg"
+            className="min-w-0 max-w-full px-3 py-2 text-sm bg-[#FAFAEF] border border-[#E7E5D8] rounded-lg"
           >
             <option value="all">Tất cả môn học</option>
             {subjects.map((s) => (
@@ -184,20 +199,22 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
             {insights.map((ins) => (
               <div
                 key={ins.id}
-                className="p-4 rounded-xl bg-[#F1F4EA] border border-[#E7E5D8] flex flex-col justify-between gap-3"
+                className="p-4 rounded-xl bg-[#F1F4EA] border border-[#E7E5D8] flex flex-col justify-between gap-3 min-w-0"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-semibold text-[#173D24]">{ins.title}</div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-[#173D24]">
+                      <MathText text={ins.title} />
+                    </div>
                     <p className="text-xs text-[#23352A]/85 mt-1 leading-relaxed">
-                      {ins.description}
+                      <MathText text={ins.description} />
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => onDismissInsight(ins.id)}
                     aria-label={`Ẩn gợi ý ${ins.title}`}
-                    className="p-1 text-[#718071] hover:text-[#23352A] cursor-pointer"
+                    className="p-1 text-[#718071] hover:text-[#23352A] cursor-pointer shrink-0"
                   >
                     <X className="w-4 h-4" aria-hidden="true" />
                   </button>
@@ -211,9 +228,9 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
                         key={rid}
                         type="button"
                         onClick={() => onOpenRecord(rid)}
-                        className="text-xs font-medium text-[#245A2E] hover:underline cursor-pointer"
+                        className="text-xs font-medium text-[#245A2E] hover:underline cursor-pointer text-left"
                       >
-                        Mở: {rec.title.slice(0, 34)}...
+                        Mở: <MathText text={rec.title.slice(0, 34)} />...
                       </button>
                     );
                   })}
@@ -225,7 +242,7 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
       )}
 
       {/* Lab Sub-Navigation */}
-      <div className="flex flex-wrap gap-1 p-1 bg-[#E9EDDF] rounded-lg w-fit">
+      <div className="flex flex-wrap gap-1 p-1 bg-[#E9EDDF] rounded-lg max-w-full sm:w-fit">
         {(
           [
             { id: 'patterns', label: 'Nhận diện & Lộ trình' },
@@ -238,7 +255,7 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
             key={t.id}
             type="button"
             onClick={() => setActiveTab(t.id)}
-            className={`px-3.5 py-2 rounded-md text-xs sm:text-sm font-medium whitespace-nowrap cursor-pointer ${
+            className={`px-3 py-2 rounded-md text-xs sm:text-sm font-medium whitespace-nowrap cursor-pointer ${
               activeTab === t.id
                 ? 'bg-[#FAFAEF] text-[#173D24] shadow-xs'
                 : 'text-[#718071] hover:text-[#23352A]'
@@ -267,15 +284,15 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
                 .map((r) => (
                   <article
                     key={r.id}
-                    className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-6 space-y-4"
+                    className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-5 sm:p-6 space-y-4 min-w-0"
                   >
                     <div className="flex items-start justify-between gap-3">
-                      <div>
+                      <div className="min-w-0">
                         <div className="text-xs text-[#3F7334] font-medium">
                           {r.subject} · {r.topic}
                         </div>
-                        <h3 className="font-display text-lg font-semibold text-[#173D24] mt-0.5">
-                          {r.title}
+                        <h3 className="font-display text-lg font-semibold text-[#173D24] mt-0.5 break-words">
+                          <MathText text={r.title} />
                         </h3>
                       </div>
                       <button
@@ -326,46 +343,60 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
               {filteredMethods.map((m) => (
                 <article
                   key={m.id}
-                  className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-6 space-y-4"
+                  className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-5 sm:p-6 space-y-4 min-w-0"
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
+                  <div className="flex flex-wrap items-start justify-between gap-3 min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 text-xs text-[#3F7334] font-medium">
-                        <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
+                        <Bookmark className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                         <span>
                           {m.subject} · {m.topic}
                         </span>
                       </div>
-                      <h3 className="font-display text-xl font-semibold text-[#173D24] mt-1">
+                      <h3 className="font-display text-xl font-semibold text-[#173D24] mt-1 break-words">
                         <MathText text={m.title} />
                       </h3>
                     </div>
 
-                    {activeRecords.length > 0 && (
-                      <div className="flex items-center gap-2">
-                        <Link2 className="w-3.5 h-3.5 text-[#718071]" aria-hidden="true" />
-                        <select
-                          aria-label={`Liên kết phương pháp ${m.title} với một lỗi sai`}
-                          defaultValue=""
-                          onChange={(e) => {
-                            if (e.target.value) {
-                              onLinkMethodToError(m.id, e.target.value);
-                              e.target.value = '';
-                            }
-                          }}
-                          className="px-2.5 py-1.5 text-xs bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg"
+                    <div className="flex flex-wrap items-center gap-2 max-w-full">
+                      {activeRecords.length > 0 && (
+                        <div className="flex items-center gap-2 max-w-full min-w-0">
+                          <Link2 className="w-3.5 h-3.5 text-[#718071] shrink-0" aria-hidden="true" />
+                          <select
+                            aria-label={`Liên kết phương pháp ${m.title} với một lỗi sai`}
+                            defaultValue=""
+                            onChange={(e) => {
+                              if (e.target.value) {
+                                onLinkMethodToError(m.id, e.target.value);
+                                e.target.value = '';
+                              }
+                            }}
+                            className="max-w-full min-w-0 px-2.5 py-1.5 text-xs bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg"
+                          >
+                            <option value="">+ Liên kết thêm bài lỗi...</option>
+                            {activeRecords
+                              .filter((r) => !m.linkedErrorIds.includes(r.id))
+                              .map((r) => (
+                                <option key={r.id} value={r.id}>
+                                  {r.title}
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                      )}
+
+                      {onDeleteMethod && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteMethodId(m.id)}
+                          aria-label={`Xóa phương pháp ${m.title}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E7E5D8] text-xs font-medium text-[#718071] hover:text-[#B84B43] hover:border-[#B84B43]/30 cursor-pointer"
                         >
-                          <option value="">+ Liên kết thêm bài lỗi...</option>
-                          {activeRecords
-                            .filter((r) => !m.linkedErrorIds.includes(r.id))
-                            .map((r) => (
-                              <option key={r.id} value={r.id}>
-                                {r.title}
-                              </option>
-                            ))}
-                        </select>
-                      </div>
-                    )}
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Xóa</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <p className="text-sm leading-relaxed">
@@ -412,9 +443,9 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
                             key={eid}
                             type="button"
                             onClick={() => onOpenRecord(eid)}
-                            className="text-[#245A2E] font-medium hover:underline cursor-pointer"
+                            className="text-[#245A2E] font-medium hover:underline cursor-pointer text-left"
                           >
-                            {rec.title}
+                            <MathText text={rec.title} />
                           </button>
                         );
                       })}
@@ -429,9 +460,9 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
 
       {/* TAB 3: TRAP DETECTOR */}
       {activeTab === 'traps' && (
-        <div className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-6 space-y-4">
+        <div className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-5 sm:p-6 space-y-4">
           <div className="flex items-center gap-2 text-[#B98532] font-semibold text-sm">
-            <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+            <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>Các bẫy biến đổi & mẹo sai thường gặp</span>
           </div>
 
@@ -441,7 +472,7 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
             <ul className="divide-y divide-[#E7E5D8]">
               {aggregatedTraps.map((item, idx) => (
                 <li key={idx} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <div className="text-sm font-medium text-[#23352A]">
                       <MathText text={item.trap} />
                     </div>
@@ -452,9 +483,9 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onOpenRecord(item.recordId)}
-                    className="text-xs font-semibold text-[#245A2E] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                    className="text-xs font-semibold text-[#245A2E] hover:underline whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
                   >
-                    Xem bài: {item.recordTitle.slice(0, 28)}...
+                    Xem bài: <MathText text={item.recordTitle.slice(0, 28)} />...
                   </button>
                 </li>
               ))}
@@ -465,9 +496,9 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
 
       {/* TAB 4: TRANSFER PRACTICE */}
       {activeTab === 'transfer' && (
-        <div className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-6 space-y-4">
+        <div className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-5 sm:p-6 space-y-4">
           <div className="flex items-center gap-2 text-[#245A2E] font-semibold text-sm">
-            <Compass className="w-4 h-4" aria-hidden="true" />
+            <Compass className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>Bài tập vận dụng đổi bối cảnh (Transfer Practice)</span>
           </div>
           {transferPool.length === 0 ? (
@@ -478,7 +509,7 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
             <ul className="divide-y divide-[#E7E5D8]">
               {transferPool.map((item, idx) => (
                 <li key={idx} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="space-y-1">
+                  <div className="space-y-1 min-w-0">
                     <div className="text-xs text-[#718071]">
                       {item.subject} · {item.topic}
                     </div>
@@ -489,7 +520,7 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onOpenRecord(item.recordId)}
-                    className="px-3.5 py-2 rounded-lg bg-[#F1F4EA] border border-[#E7E5D8] text-xs font-semibold text-[#173D24] hover:bg-[#E9EDDF] whitespace-nowrap shrink-0 cursor-pointer"
+                    className="px-3.5 py-2 rounded-lg bg-[#F1F4EA] border border-[#E7E5D8] text-xs font-semibold text-[#173D24] hover:bg-[#E9EDDF] whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
                   >
                     Làm bài & Chấm điểm
                   </button>
@@ -528,7 +559,7 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
                 className="w-full px-3 py-2 text-sm bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg"
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor="m-subject" className="block text-xs font-medium mb-1">
                   Môn học
@@ -636,6 +667,43 @@ export const ThinkingLabView: React.FC<ThinkingLabViewProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Confirm Delete Method Dialog */}
+      {confirmDeleteMethodId && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-method-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#102B1B]/45 p-4"
+        >
+          <div className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <h2 id="delete-method-title" className="font-display text-lg font-semibold text-[#173D24]">
+              Xác nhận xóa phương pháp
+            </h2>
+            <p className="text-sm text-[#718071] leading-relaxed">
+              Bạn có chắc muốn xóa phương pháp này khỏi Thư viện phương pháp của mình không? Các bản ghi lỗi sai liên quan vẫn được giữ nguyên.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deletingMethod}
+                onClick={() => setConfirmDeleteMethodId(null)}
+                className="px-4 py-2 text-sm font-medium text-[#23352A] border border-[#E7E5D8] rounded-lg hover:bg-[#F1F4EA] cursor-pointer"
+              >
+                Giữ lại
+              </button>
+              <button
+                type="button"
+                disabled={deletingMethod}
+                onClick={() => void handleConfirmDeleteMethod()}
+                className="px-4 py-2 rounded-lg bg-[#B84B43] text-white text-sm font-semibold hover:bg-[#9c3b34] cursor-pointer disabled:opacity-60"
+              >
+                {deletingMethod ? 'Đang xóa...' : 'Xác nhận xóa'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

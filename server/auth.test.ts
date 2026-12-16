@@ -1,204 +1,176 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
-import { createApiRouter } from './app.ts';
-import { hashPassword, hashSessionToken, verifyPassword } from './auth.ts';
-import { createDatabase } from './db.ts';
 import { SEED_RECORDS } from '../src/data/seedData.ts';
+import { sanitizeDocId, validateStrictBackupPayload } from '../src/utils/validation.ts';
+import { createApiRouter } from './app.ts';
+import { extractBearerToken, type VerifiedFirebaseToken } from './auth.ts';
+import { createAiRateLimiter } from './rateLimiter.ts';
 
-async function startTestServer() {
-  const db = createDatabase(':memory:');
-  const app = createApiRouter(db);
+async function startTestServer(tokens: Record<string, VerifiedFirebaseToken>) {
+  const rateLimiter = createAiRateLimiter();
+  const app = createApiRouter({
+    rateLimiter,
+    verifyIdToken: async (token: string) => {
+      const user = tokens[token];
+      if (!user) {
+        throw new Error('Invalid or expired Firebase ID token');
+      }
+      return user;
+    },
+  });
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const addr = server.address() as { port: number };
   const baseUrl = `http://127.0.0.1:${addr.port}`;
   return {
-    db,
+    rateLimiter,
     baseUrl,
     close: async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      db.close();
     },
   };
 }
 
-function extractCookie(res: Response): string {
-  const setCookie = res.headers.get('set-cookie');
-  if (!setCookie) return '';
-  return setCookie.split(';')[0] || '';
-}
-
-test('password hashing uses salted scrypt and verifies cleanly', () => {
-  const h1 = hashPassword('MatKhau123!');
-  const h2 = hashPassword('MatKhau123!');
-  assert.notEqual(h1, h2);
-  assert.ok(h1.startsWith('scrypt$'));
-  assert.equal(verifyPassword('MatKhau123!', h1), true);
-  assert.equal(verifyPassword('SaiMatKhau', h1), false);
+test('extractBearerToken parses Bearer Authorization header cleanly', () => {
+  assert.equal(extractBearerToken(undefined), null);
+  assert.equal(extractBearerToken('Basic abc'), null);
+  assert.equal(extractBearerToken('Bearer   '), null);
+  assert.equal(extractBearerToken('Bearer firebase-token-123'), 'firebase-token-123');
 });
 
-test('auth lifecycle: register, duplicate email, wrong password, logout, expired session, and user isolation', async () => {
-  const srv = await startTestServer();
+test('Firebase Bearer auth, CSRF protection, email verification gate, and per-user AI usage isolation', async () => {
+  const srv = await startTestServer({
+    'token-user-a': {
+      uid: 'uid_user_a',
+      email: 'minhanh@example.com',
+      email_verified: true,
+      name: 'Nguyễn Minh Anh',
+    },
+    'token-user-b': {
+      uid: 'uid_user_b',
+      email: 'baonam@example.com',
+      email_verified: true,
+      name: 'Trần Bảo Nam',
+    },
+    'token-unverified': {
+      uid: 'uid_unverified',
+      email: 'unverified@example.com',
+      email_verified: false,
+      name: 'Chưa xác minh',
+    },
+  });
+
   try {
-    // 1. Unauthenticated protected route returns 401
-    const unauthNotebook = await fetch(`${srv.baseUrl}/api/notebook`);
-    assert.equal(unauthNotebook.status, 401);
+    // 1. Public health check responds ok
+    const healthRes = await fetch(`${srv.baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
 
-    // 2. Register User A
-    const regA = await fetch(`${srv.baseUrl}/api/auth/register`, {
+    // 2. Unauthenticated request returns 401
+    const unauthRes = await fetch(`${srv.baseUrl}/api/gemini/usage`);
+    assert.equal(unauthRes.status, 401);
+
+    // 3. Invalid / expired token returns 401 SESSION_EXPIRED
+    const badTokenRes = await fetch(`${srv.baseUrl}/api/gemini/usage`, {
+      headers: { Authorization: 'Bearer invalid-token' },
+    });
+    assert.equal(badTokenRes.status, 401);
+    const badBody = (await badTokenRes.json()) as { code: string };
+    assert.equal(badBody.code, 'SESSION_EXPIRED');
+
+    // 4. Unverified email rejected with 403 EMAIL_NOT_VERIFIED
+    const unverifiedRes = await fetch(`${srv.baseUrl}/api/gemini/usage`, {
+      headers: { Authorization: 'Bearer token-unverified' },
+    });
+    assert.equal(unverifiedRes.status, 403);
+    const unverBody = (await unverifiedRes.json()) as { code: string };
+    assert.equal(unverBody.code, 'EMAIL_NOT_VERIFIED');
+
+    // 5. Mutating POST without X-Requested-With: SEN-Client rejected with 403 CSRF_REQUIRED
+    const noCsrfRes = await fetch(`${srv.baseUrl}/api/gemini/check-understanding`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Requested-With': 'SEN-Client',
+        Authorization: 'Bearer token-user-a',
       },
-      body: JSON.stringify({
-        fullName: 'Nguyễn Minh Anh',
-        email: 'minhanh@example.com',
-        password: 'Password123',
-        confirmPassword: 'Password123',
-        rememberMe: true,
-      }),
+      body: JSON.stringify({ question: 'Q?', expectedIdea: 'E', userAnswer: 'A' }),
     });
-    assert.equal(regA.status, 201);
-    const cookieA = extractCookie(regA);
-    assert.ok(cookieA.startsWith('sen_session='));
-    const bodyA = (await regA.json()) as { user: { id: string; email: string } };
-    assert.equal(bodyA.user.email, 'minhanh@example.com');
-    // Session token must never leak in response JSON
-    assert.equal(JSON.stringify(bodyA).includes('sen_session'), false);
+    assert.equal(noCsrfRes.status, 403);
+    const csrfBody = (await noCsrfRes.json()) as { code: string };
+    assert.equal(csrfBody.code, 'CSRF_REQUIRED');
 
-    // 3. Duplicate email rejected with 409
-    const dupReg = await fetch(`${srv.baseUrl}/api/auth/register`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'SEN-Client',
-      },
-      body: JSON.stringify({
-        fullName: 'Minh Anh Duplicate',
-        email: 'MINHANH@example.com',
-        password: 'Password123',
-        confirmPassword: 'Password123',
-      }),
+    // 6. Per-user AI usage metrics are isolated between User A and User B
+    srv.rateLimiter.logAiUsage({
+      userId: 'uid_user_a',
+      endpoint: 'analyze',
+      model: 'gemini-3.5-flash-lite',
+      status: 'success',
+      latencyMs: 320,
     });
-    assert.equal(dupReg.status, 409);
 
-    // 4. Save a private record as User A
-    const recA = { ...SEED_RECORDS[0], id: 'err-user-a-private', title: 'Lỗi riêng của Minh Anh' };
-    const saveA = await fetch(`${srv.baseUrl}/api/notebook/records`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'SEN-Client',
-        Cookie: cookieA,
-      },
-      body: JSON.stringify(recA),
+    const usageARes = await fetch(`${srv.baseUrl}/api/gemini/usage`, {
+      headers: { Authorization: 'Bearer token-user-a' },
     });
-    assert.equal(saveA.status, 201);
+    assert.equal(usageARes.status, 200);
+    const usageA = (await usageARes.json()) as { usedToday: number };
+    assert.equal(usageA.usedToday, 1);
 
-    // 5. Register User B and verify complete account isolation
-    const regB = await fetch(`${srv.baseUrl}/api/auth/register`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'SEN-Client',
-      },
-      body: JSON.stringify({
-        fullName: 'Trần Bảo Nam',
-        email: 'baonam@example.com',
-        password: 'Password456',
-        confirmPassword: 'Password456',
-      }),
+    const usageBRes = await fetch(`${srv.baseUrl}/api/gemini/usage`, {
+      headers: { Authorization: 'Bearer token-user-b' },
     });
-    assert.equal(regB.status, 201);
-    const cookieB = extractCookie(regB);
-
-    const nbB = await fetch(`${srv.baseUrl}/api/notebook`, {
-      headers: { Cookie: cookieB },
-    });
-    assert.equal(nbB.status, 200);
-    const nbBData = (await nbB.json()) as { records: unknown[] };
-    assert.equal(nbBData.records.length, 0);
-
-    // User B cannot delete User A's record
-    const delAttempt = await fetch(`${srv.baseUrl}/api/notebook/records/${recA.id}`, {
-      method: 'DELETE',
-      headers: {
-        'X-Requested-With': 'SEN-Client',
-        Cookie: cookieB,
-      },
-    });
-    assert.equal(delAttempt.status, 404);
-
-    // 6. Logout User A -> session rejected
-    const logoutA = await fetch(`${srv.baseUrl}/api/auth/logout`, {
-      method: 'POST',
-      headers: {
-        'X-Requested-With': 'SEN-Client',
-        Cookie: cookieA,
-      },
-    });
-    assert.equal(logoutA.status, 200);
-
-    const afterLogout = await fetch(`${srv.baseUrl}/api/auth/me`, {
-      headers: { Cookie: cookieA },
-    });
-    assert.equal(afterLogout.status, 401);
-
-    // 7. Wrong password rejected with 401
-    const wrongPass = await fetch(`${srv.baseUrl}/api/auth/login`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'SEN-Client',
-      },
-      body: JSON.stringify({
-        email: 'minhanh@example.com',
-        password: 'WrongPassword!',
-      }),
-    });
-    assert.equal(wrongPass.status, 401);
-
-    // 8. Re-login User A -> old record still persists
-    const loginA = await fetch(`${srv.baseUrl}/api/auth/login`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'SEN-Client',
-      },
-      body: JSON.stringify({
-        email: 'minhanh@example.com',
-        password: 'Password123',
-        rememberMe: false,
-      }),
-    });
-    assert.equal(loginA.status, 200);
-    const cookieA2 = extractCookie(loginA);
-
-    const nbA2 = await fetch(`${srv.baseUrl}/api/notebook`, {
-      headers: { Cookie: cookieA2 },
-    });
-    assert.equal(nbA2.status, 200);
-    const nbA2Data = (await nbA2.json()) as { records: Array<{ id: string; title: string }> };
-    assert.equal(nbA2Data.records.length, 1);
-    assert.equal(nbA2Data.records[0].title, 'Lỗi riêng của Minh Anh');
-
-    // 9. Expired session returns 401 SESSION_EXPIRED
-    const expiredRaw = 'expired_token_value';
-    srv.db.createSession({
-      tokenHash: hashSessionToken(expiredRaw),
-      userId: bodyA.user.id,
-      rememberMe: false,
-      expiresAt: new Date(Date.now() - 60_000).toISOString(),
-    });
-    const expiredRes = await fetch(`${srv.baseUrl}/api/auth/me`, {
-      headers: { Cookie: `sen_session=${expiredRaw}` },
-    });
-    assert.equal(expiredRes.status, 401);
-    const expiredBody = (await expiredRes.json()) as { code: string };
-    assert.equal(expiredBody.code, 'SESSION_EXPIRED');
+    assert.equal(usageBRes.status, 200);
+    const usageB = (await usageBRes.json()) as { usedToday: number };
+    assert.equal(usageB.usedToday, 0);
   } finally {
     await srv.close();
   }
+});
+
+test('sanitizeDocId and validateStrictBackupPayload support firestore:// attachments and reject corrupt payloads', () => {
+  assert.equal(sanitizeDocId('err/123.bad id!', 'err'), 'err_123_bad_id_');
+  assert.ok(/^[a-zA-Z0-9_-]+$/.test(sanitizeDocId('   ', 'err')));
+
+  const validBackup = {
+    records: [
+      {
+        ...SEED_RECORDS[0],
+        attachments: [
+          {
+            id: 'att-cloud-1',
+            kind: 'question',
+            dataUrl: 'firestore://att-cloud-1',
+            mimeType: 'image/jpeg',
+            fileName: 'question.jpg',
+            sizeBytes: 12000,
+            createdAt: '2026-12-15T10:00:00.000Z',
+          },
+        ],
+      },
+    ],
+    methods: [],
+    settings: {
+      displayName: 'Minh Anh',
+      timezone: 'Asia/Ho_Chi_Minh',
+      subjects: [{ id: 'subj-1', name: 'Toán học', topics: ['Hàm số'] }],
+      preferredDepth: 'detailed',
+      thinkingLevel: 'medium',
+      preferredModel: 'gemini-3.5-flash-lite',
+      reminderTime: '20:00',
+      remindersEnabled: true,
+      browserNotifications: false,
+      dismissedCrossInsights: [],
+    },
+  };
+
+  const okCheck = validateStrictBackupPayload(validBackup);
+  assert.equal(okCheck.valid, true);
+  if (okCheck.valid) {
+    assert.equal(okCheck.records[0].attachments[0].dataUrl, 'firestore://att-cloud-1');
+  }
+
+  const badCheck = validateStrictBackupPayload({
+    ...validBackup,
+    records: [{ id: 'broken-only' }],
+  });
+  assert.equal(badCheck.valid, false);
 });

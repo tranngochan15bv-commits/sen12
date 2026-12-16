@@ -1,18 +1,18 @@
 import React, { useState } from 'react';
-import { ArrowLeft, ImagePlus, Loader2, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowLeft, ImagePlus, Info, Loader2, Sparkles, Trash2 } from 'lucide-react';
 import type { Attachment, AttachmentKind, ErrorRecord, GeminiModelId, SubjectConfig } from '../types/sen';
 import { suggestMetadata } from '../services/geminiClient';
+import { compressImageFile } from '../utils/imageCompression';
+import { getLocalDateString } from '../utils/notebookLogic';
+import { AttachmentImage } from './AttachmentImage';
 
 interface AddMistakeViewProps {
   subjects: SubjectConfig[];
   preferredModel?: GeminiModelId;
   onAiUsed?: () => void;
   onCancel: () => void;
-  onSaveRecord: (record: ErrorRecord, analyzeImmediately: boolean) => void;
+  onSaveRecord: (record: ErrorRecord, analyzeImmediately: boolean) => Promise<void>;
 }
-
-const ACCEPTED_TYPES = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
-const MAX_FILE_BYTES = 5 * 1024 * 1024;
 
 export const AddMistakeView: React.FC<AddMistakeViewProps> = ({
   subjects,
@@ -29,58 +29,45 @@ export const AddMistakeView: React.FC<AddMistakeViewProps> = ({
   const [teacherCorrectionText, setTeacherCorrectionText] = useState('');
   const [learnerReflection, setLearnerReflection] = useState('');
   const [tagsText, setTagsText] = useState('');
-  const [originalAttemptDate, setOriginalAttemptDate] = useState(
-    new Date().toISOString().slice(0, 10)
-  );
+  const [originalAttemptDate, setOriginalAttemptDate] = useState(() => getLocalDateString());
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [compressing, setCompressing] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const [suggestLoading, setSuggestLoading] = useState(false);
   const [suggestNote, setSuggestNote] = useState<string | null>(null);
 
   const selectedSubjectConfig = subjects.find((s) => s.name === subject);
 
-  const handleFileUpload = (kind: AttachmentKind, files: FileList | null) => {
+  const handleFileUpload = async (kind: AttachmentKind, files: FileList | null) => {
     if (!files || files.length === 0) return;
     setUploadError(null);
+    setCompressing(true);
 
-    Array.from(files).forEach((file) => {
-      if (!ACCEPTED_TYPES.includes(file.type)) {
-        setUploadError(
-          `Tệp "${file.name}" không hợp lệ. Chỉ chấp nhận ảnh PNG, JPG, JPEG hoặc WEBP.`
-        );
-        return;
-      }
-      if (file.size > MAX_FILE_BYTES) {
-        setUploadError(`Tệp "${file.name}" vượt quá giới hạn 5 MB.`);
-        return;
-      }
-
-      const reader = new FileReader();
-      reader.onload = () => {
-        const dataUrl = String(reader.result || '');
-        if (!dataUrl) {
-          setUploadError(`Không thể đọc tệp "${file.name}". Vui lòng thử lại.`);
-          return;
+    try {
+      for (const file of Array.from(files)) {
+        try {
+          const compressed = await compressImageFile(file);
+          setAttachments((prev) => [
+            ...prev,
+            {
+              id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              kind,
+              dataUrl: compressed.dataUrl,
+              mimeType: compressed.mimeType,
+              fileName: file.name,
+              sizeBytes: compressed.sizeBytes,
+              createdAt: new Date().toISOString(),
+            },
+          ]);
+        } catch (err) {
+          setUploadError((err as Error).message || `Không thể xử lý ảnh "${file.name}".`);
         }
-        setAttachments((prev) => [
-          ...prev,
-          {
-            id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            kind,
-            dataUrl,
-            mimeType: file.type,
-            fileName: file.name,
-            sizeBytes: file.size,
-            createdAt: new Date().toISOString(),
-          },
-        ]);
-      };
-      reader.onerror = () => {
-        setUploadError(`Lỗi đọc tệp "${file.name}".`);
-      };
-      reader.readAsDataURL(file);
-    });
+      }
+    } finally {
+      setCompressing(false);
+    }
   };
 
   const removeAttachment = (id: string) => {
@@ -126,7 +113,8 @@ export const AddMistakeView: React.FC<AddMistakeViewProps> = ({
     }
   };
 
-  const validateAndBuild = (analyzeImmediately: boolean) => {
+  const validateAndBuild = async (analyzeImmediately: boolean) => {
+    if (saving || compressing) return;
     setValidationError(null);
     const hasQuestionImg = attachments.some((a) => a.kind === 'question');
     const hasAttemptImg = attachments.some((a) => a.kind === 'attempt');
@@ -194,27 +182,39 @@ export const AddMistakeView: React.FC<AddMistakeViewProps> = ({
       updatedAt: nowIso,
     };
 
-    onSaveRecord(record, analyzeImmediately);
+    setSaving(true);
+    try {
+      await onSaveRecord(record, analyzeImmediately);
+    } catch (err) {
+      setValidationError(
+        (err as Error).message || 'Không thể lưu bản ghi lên máy chủ. Dữ liệu biểu mẫu vẫn được giữ nguyên để bạn thử lại.'
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   const renderImageDropZone = (kind: AttachmentKind, label: string, inputId: string) => {
     const kindAttachments = attachments.filter((a) => a.kind === kind);
     return (
       <div className="space-y-2">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-medium text-[#718071]">{label}</span>
           <label
             htmlFor={inputId}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E7E5D8] bg-[#F1F4EA] text-xs font-medium text-[#173D24] hover:bg-[#E9EDDF] cursor-pointer"
           >
             <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Tải ảnh lên</span>
+            <span>{compressing ? 'Đang nén ảnh...' : 'Tải ảnh lên'}</span>
             <input
               id={inputId}
               type="file"
               accept="image/png,image/jpeg,image/webp"
               multiple
-              onChange={(e) => handleFileUpload(kind, e.target.files)}
+              onChange={(e) => {
+                void handleFileUpload(kind, e.target.files);
+                e.target.value = '';
+              }}
               className="sr-only"
             />
           </label>
@@ -226,10 +226,9 @@ export const AddMistakeView: React.FC<AddMistakeViewProps> = ({
                 key={att.id}
                 className="relative border border-[#E7E5D8] rounded-lg overflow-hidden bg-[#F7F6ED]"
               >
-                <img
+                <AttachmentImage
                   src={att.dataUrl}
                   alt={att.fileName}
-                  referrerPolicy="no-referrer"
                   className="w-full h-28 object-cover"
                 />
                 <div className="px-2 py-1.5 flex items-center justify-between gap-2 text-xs">
@@ -299,20 +298,27 @@ export const AddMistakeView: React.FC<AddMistakeViewProps> = ({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          validateAndBuild(true);
+          void validateAndBuild(true);
         }}
-        className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-6 space-y-6"
+        className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-5 sm:p-6 space-y-6"
       >
+        <div className="p-3 rounded-lg bg-[#F1F4EA] border border-[#E7E5D8] text-xs text-[#23352A]/85 flex items-start gap-2">
+          <Info className="w-4 h-4 text-[#245A2E] shrink-0 mt-0.5" aria-hidden="true" />
+          <span>
+            <strong>Lưu ý quyền riêng tư ảnh chụp:</strong> Ảnh tải lên sẽ được tự động nén gọn trước khi lưu. Khi bạn bấm phân tích bằng Gemini AI Free Tier, tránh chụp kèm thông tin cá nhân nhạy cảm (tên trường, số báo danh, số điện thoại).
+          </span>
+        </div>
+
         {/* Question Section */}
         <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <label htmlFor="add-prompt" className="block text-sm font-semibold text-[#173D24]">
               1. Đề bài <span className="text-[#B84B43]">*</span>
             </label>
             <button
               type="button"
               onClick={handleGeminiSuggest}
-              disabled={suggestLoading}
+              disabled={suggestLoading || saving}
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#245A2E] hover:text-[#173D24] disabled:opacity-50 cursor-pointer"
             >
               {suggestLoading ? (
@@ -328,7 +334,7 @@ export const AddMistakeView: React.FC<AddMistakeViewProps> = ({
             rows={3}
             value={promptText}
             onChange={(e) => setPromptText(e.target.value)}
-            placeholder="Nhập hoặc dán đề bài (hỗ trợ công thức LaTeX trong dấu $...$, ví dụ $\\sqrt{x-1} > x-3$)..."
+            placeholder="Nhập hoặc dán đề bài (hỗ trợ công thức LaTeX trong dấu $...$, ví dụ $\sqrt{x-1} > x-3$)..."
             className="w-full px-3.5 py-2.5 text-sm bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
           />
           {renderImageDropZone('question', 'Hoặc tải ảnh chụp đề bài (PNG, JPG, WEBP)', 'upload-question')}
@@ -473,17 +479,23 @@ export const AddMistakeView: React.FC<AddMistakeViewProps> = ({
         <div className="pt-5 border-t border-[#E7E5D8] flex flex-col sm:flex-row sm:items-center justify-end gap-3">
           <button
             type="button"
-            onClick={() => validateAndBuild(false)}
-            className="px-4 py-2.5 rounded-lg border border-[#E7E5D8] bg-[#F1F4EA] text-sm font-semibold text-[#173D24] hover:bg-[#E9EDDF] cursor-pointer min-h-[44px]"
+            disabled={saving || compressing}
+            onClick={() => void validateAndBuild(false)}
+            className="px-4 py-2.5 rounded-lg border border-[#E7E5D8] bg-[#F1F4EA] text-sm font-semibold text-[#173D24] hover:bg-[#E9EDDF] disabled:opacity-60 cursor-pointer min-h-[44px]"
           >
-            Lưu lại để phân tích sau
+            {saving ? 'Đang lưu...' : 'Lưu lại để phân tích sau'}
           </button>
           <button
             type="submit"
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#245A2E] text-[#FAFAEF] text-sm font-semibold hover:bg-[#173D24] cursor-pointer min-h-[44px]"
+            disabled={saving || compressing}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#245A2E] text-[#FAFAEF] text-sm font-semibold hover:bg-[#173D24] disabled:opacity-60 cursor-pointer min-h-[44px]"
           >
-            <Sparkles className="w-4 h-4" aria-hidden="true" />
-            <span>Lưu & Phân tích với Gemini AI</span>
+            {saving ? (
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Sparkles className="w-4 h-4" aria-hidden="true" />
+            )}
+            <span>{saving ? 'Đang lưu...' : 'Lưu & Phân tích với Gemini AI'}</span>
           </button>
         </div>
       </form>

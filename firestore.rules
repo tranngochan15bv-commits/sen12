@@ -1,0 +1,434 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalBoundedList(val, maxItems) {
+      return val is list && val.size() <= maxItems && (val.size() == 0 || val[0] is string);
+    }
+
+    function isValidUserSettings(settings) {
+      return settings is map
+        && settings.keys().hasAll([
+          'displayName',
+          'timezone',
+          'subjects',
+          'preferredDepth',
+          'thinkingLevel',
+          'preferredModel',
+          'reminderTime',
+          'remindersEnabled',
+          'browserNotifications',
+          'dismissedCrossInsights'
+        ])
+        && settings.keys().hasOnly([
+          'displayName',
+          'timezone',
+          'subjects',
+          'preferredDepth',
+          'thinkingLevel',
+          'preferredModel',
+          'reminderTime',
+          'remindersEnabled',
+          'browserNotifications',
+          'dismissedCrossInsights'
+        ])
+        && isBoundedString(settings.displayName, 1, 80)
+        && isBoundedString(settings.timezone, 1, 64)
+        && settings.subjects is list
+        && settings.subjects.size() >= 1
+        && settings.subjects.size() <= 40
+        && settings.subjects[0] is map
+        && settings.preferredDepth in ['quick', 'detailed', 'deep']
+        && settings.thinkingLevel in ['low', 'medium', 'high']
+        && settings.preferredModel in ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
+        && isBoundedString(settings.reminderTime, 5, 5)
+        && settings.reminderTime.matches('^\\d{2}:\\d{2}$')
+        && settings.remindersEnabled is bool
+        && settings.browserNotifications is bool
+        && isOptionalBoundedList(settings.dismissedCrossInsights, 200);
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['id', 'email', 'fullName', 'settings', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'email', 'fullName', 'settings', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == userId
+        && isBoundedString(data.email, 3, 200)
+        && isBoundedString(data.fullName, 1, 100)
+        && isValidUserSettings(data.settings)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReviewCard(card) {
+      return card is map
+        && card.keys().hasAll(['dueAt', 'stability', 'difficulty', 'reps', 'lapses', 'state'])
+        && card.keys().hasOnly(['dueAt', 'stability', 'difficulty', 'reps', 'lapses', 'state', 'lastReviewAt'])
+        && isBoundedString(card.dueAt, 10, 40)
+        && card.stability is number
+        && card.stability >= 0.1
+        && card.stability <= 3650
+        && card.difficulty is number
+        && card.difficulty >= 1
+        && card.difficulty <= 10
+        && card.reps is int
+        && card.reps >= 0
+        && card.lapses is int
+        && card.lapses >= 0
+        && card.state in ['new', 'learning', 'review', 'relearning']
+        && (!('lastReviewAt' in card) || card.lastReviewAt == null || isBoundedString(card.lastReviewAt, 10, 40));
+    }
+
+    function isValidErrorRecord(data, userId, recordId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'title',
+          'subject',
+          'topic',
+          'promptText',
+          'ocrText',
+          'learnerAttemptText',
+          'teacherCorrectionText',
+          'learnerReflection',
+          'tags',
+          'status',
+          'errorCategory',
+          'rootCause',
+          'firstIncorrectStepSummary',
+          'reoccurrenceCount',
+          'hasReadExplanation',
+          'attachments',
+          'exerciseAttempts',
+          'understandingResponses',
+          'reviewCard',
+          'reviewLogs',
+          'confirmedHypotheses',
+          'archived',
+          'originalAttemptDate',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'title',
+          'subject',
+          'topic',
+          'promptText',
+          'ocrText',
+          'learnerAttemptText',
+          'teacherCorrectionText',
+          'learnerReflection',
+          'tags',
+          'status',
+          'errorCategory',
+          'rootCause',
+          'firstIncorrectStepSummary',
+          'reoccurrenceCount',
+          'hasReadExplanation',
+          'attachments',
+          'analysis',
+          'exerciseAttempts',
+          'understandingResponses',
+          'reviewCard',
+          'reviewLogs',
+          'confirmedHypotheses',
+          'archived',
+          'originalAttemptDate',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == recordId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && isBoundedString(data.title, 1, 300)
+        && isBoundedString(data.subject, 1, 100)
+        && isBoundedString(data.topic, 1, 160)
+        && isBoundedString(data.promptText, 0, 20000)
+        && isBoundedString(data.ocrText, 0, 20000)
+        && isBoundedString(data.learnerAttemptText, 0, 20000)
+        && isBoundedString(data.teacherCorrectionText, 0, 20000)
+        && isBoundedString(data.learnerReflection, 0, 4000)
+        && isOptionalBoundedList(data.tags, 30)
+        && data.status in ['new', 'learning', 'due', 'mastered']
+        && data.errorCategory in [
+          'conceptual',
+          'missing_prerequisite',
+          'misread_condition',
+          'calculation_slip',
+          'strategy_choice',
+          'other'
+        ]
+        && isBoundedString(data.rootCause, 0, 2000)
+        && isBoundedString(data.firstIncorrectStepSummary, 0, 2000)
+        && data.reoccurrenceCount is int
+        && data.reoccurrenceCount >= 1
+        && data.reoccurrenceCount <= 1000
+        && data.hasReadExplanation is bool
+        && data.attachments is list
+        && data.attachments.size() <= 20
+        && (data.attachments.size() == 0 || data.attachments[0] is map)
+        && (!('analysis' in data) || data.analysis == null || data.analysis is map)
+        && data.exerciseAttempts is list
+        && data.exerciseAttempts.size() <= 100
+        && (data.exerciseAttempts.size() == 0 || data.exerciseAttempts[0] is map)
+        && data.understandingResponses is list
+        && data.understandingResponses.size() <= 50
+        && (data.understandingResponses.size() == 0 || data.understandingResponses[0] is map)
+        && isValidReviewCard(data.reviewCard)
+        && data.reviewLogs is list
+        && data.reviewLogs.size() <= 200
+        && (data.reviewLogs.size() == 0 || data.reviewLogs[0] is map)
+        && isOptionalBoundedList(data.confirmedHypotheses, 30)
+        && data.archived is bool
+        && isBoundedString(data.originalAttemptDate, 10, 10)
+        && data.originalAttemptDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttachmentDoc(data, userId, attachmentId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'recordId',
+          'kind',
+          'mimeType',
+          'fileName',
+          'sizeBytes',
+          'dataUrl',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'recordId',
+          'kind',
+          'mimeType',
+          'fileName',
+          'sizeBytes',
+          'dataUrl',
+          'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == attachmentId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && isValidId(data.recordId)
+        && data.kind in ['question', 'attempt', 'correction', 'review_attempt']
+        && isBoundedString(data.mimeType, 6, 64)
+        && isBoundedString(data.fileName, 1, 180)
+        && data.sizeBytes is int
+        && data.sizeBytes >= 0
+        && data.sizeBytes <= 750000
+        && isBoundedString(data.dataUrl, 20, 750000)
+        && data.dataUrl.matches('^data:image/[a-zA-Z0-9.+-]+;base64,.+$')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMethodItem(data, userId, methodId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'title',
+          'subject',
+          'topic',
+          'recognitionSignals',
+          'coreIdea',
+          'conditions',
+          'limitations',
+          'commonTraps',
+          'steps',
+          'linkedErrorIds',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'title',
+          'subject',
+          'topic',
+          'recognitionSignals',
+          'coreIdea',
+          'conditions',
+          'limitations',
+          'commonTraps',
+          'steps',
+          'linkedErrorIds',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == methodId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && isBoundedString(data.title, 1, 300)
+        && isBoundedString(data.subject, 1, 100)
+        && isBoundedString(data.topic, 1, 160)
+        && isOptionalBoundedList(data.recognitionSignals, 30)
+        && isBoundedString(data.coreIdea, 0, 3000)
+        && isOptionalBoundedList(data.conditions, 30)
+        && isOptionalBoundedList(data.limitations, 30)
+        && isOptionalBoundedList(data.commonTraps, 30)
+        && isOptionalBoundedList(data.steps, 40)
+        && isOptionalBoundedList(data.linkedErrorIds, 100)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 3. Collection Rules
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['settings', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'settings', 'updatedAt'])
+        );
+      allow delete: if false;
+
+      match /errorRecords/{recordId} {
+        allow get: if isValidId(userId) && isValidId(recordId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(recordId)
+          && isValidErrorRecord(incoming(), userId, recordId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(recordId)
+          && isValidErrorRecord(incoming(), userId, recordId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'subject',
+              'topic',
+              'promptText',
+              'ocrText',
+              'learnerAttemptText',
+              'teacherCorrectionText',
+              'learnerReflection',
+              'tags',
+              'status',
+              'errorCategory',
+              'rootCause',
+              'firstIncorrectStepSummary',
+              'reoccurrenceCount',
+              'hasReadExplanation',
+              'attachments',
+              'analysis',
+              'exerciseAttempts',
+              'understandingResponses',
+              'reviewCard',
+              'reviewLogs',
+              'confirmedHypotheses',
+              'archived',
+              'originalAttemptDate',
+              'updatedAt'
+            ])
+          );
+        allow delete: if isValidId(userId) && isValidId(recordId) && isOwner(userId);
+      }
+
+      match /attachments/{attachmentId} {
+        allow get: if isValidId(userId) && isValidId(attachmentId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(attachmentId)
+          && isValidAttachmentDoc(incoming(), userId, attachmentId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(attachmentId) && isOwner(userId);
+      }
+
+      match /methods/{methodId} {
+        allow get: if isValidId(userId) && isValidId(methodId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(methodId)
+          && isValidMethodItem(incoming(), userId, methodId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(methodId)
+          && isValidMethodItem(incoming(), userId, methodId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'subject',
+            'topic',
+            'recognitionSignals',
+            'coreIdea',
+            'conditions',
+            'limitations',
+            'commonTraps',
+            'steps',
+            'linkedErrorIds',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(methodId) && isOwner(userId);
+      }
+    }
+  }
+}

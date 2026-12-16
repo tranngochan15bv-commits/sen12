@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -9,12 +9,13 @@ import {
   EyeOff,
   Flag,
   ImagePlus,
+  Info,
   Loader2,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import type {
   AiAnalysis,
-  Attachment,
   ErrorRecord,
   ExplanationDepth,
   GeminiModelId,
@@ -23,12 +24,17 @@ import type {
   SolutionMethod,
   ThinkingLevel,
 } from '../types/sen';
+import { auth } from '../services/firebase';
+import { uploadAttachmentToFirestore } from '../services/firestoreNotebook';
 import {
   analyzeMistake,
   checkUnderstanding,
   markAttempt,
 } from '../services/geminiClient';
+import { evaluateRecordStatus } from '../utils/fsrs';
+import { compressImageFile } from '../utils/imageCompression';
 import { DIFFICULTY_LABELS, ERROR_CATEGORY_LABELS } from '../utils/notebookLogic';
+import { AttachmentImage } from './AttachmentImage';
 import { MathText } from './MathText';
 import { StatusIndicator } from './StatusIndicator';
 
@@ -43,7 +49,11 @@ interface ErrorDetailViewProps {
   onClearAutoTrigger?: () => void;
   onAiUsed?: () => void;
   onBack: () => void;
-  onUpdateRecord: (updated: ErrorRecord) => void;
+  onUpdateRecord: (
+    recordIdOrUpdated: string | ErrorRecord,
+    updater?: (latest: ErrorRecord) => ErrorRecord
+  ) => Promise<void>;
+  onDeleteAttachment?: (recordId: string, attId: string) => Promise<void>;
   onToggleArchive: (id: string) => void;
   onSaveMethodToLibrary: (method: MethodLibraryItem) => void;
   savedMethodTitles: string[];
@@ -59,6 +69,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
   onAiUsed,
   onBack,
   onUpdateRecord,
+  onDeleteAttachment,
   onToggleArchive,
   onSaveMethodToLibrary,
   savedMethodTitles,
@@ -73,6 +84,10 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
   // OCR / Prompt edit state
   const [editingOcr, setEditingOcr] = useState(false);
   const [ocrDraft, setOcrDraft] = useState(record.ocrText || record.promptText);
+
+  // Attachment state
+  const [attachmentBusy, setAttachmentBusy] = useState(false);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
 
   // Report inaccurate AI explanation
   const [showReportBox, setShowReportBox] = useState(false);
@@ -93,8 +108,23 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
   const [ucLoadingId, setUcLoadingId] = useState<string | null>(null);
   const [ucError, setUcError] = useState<string | null>(null);
 
+  const mountedRef = useRef(true);
+  const analysisAbortRef = useRef<AbortController | null>(null);
+  const markingAbortRef = useRef<AbortController | null>(null);
+  const ucAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      analysisAbortRef.current?.abort();
+      markingAbortRef.current?.abort();
+      ucAbortRef.current?.abort();
+    };
+  }, [record.id]);
+
   // Auto-run analysis once if requested after saving
-  React.useEffect(() => {
+  useEffect(() => {
     if (autoTriggerAnalysis && !record.analysis && !analyzing) {
       onClearAutoTrigger?.();
       void runGeminiAnalysis();
@@ -103,72 +133,99 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
   }, [autoTriggerAnalysis, record.id]);
 
   const runGeminiAnalysis = async (forceReanalyze = false) => {
+    analysisAbortRef.current?.abort();
+    const controller = new AbortController();
+    analysisAbortRef.current = controller;
+
+    const targetId = record.id;
+    const startedUpdatedAt = record.updatedAt;
     setAnalyzing(true);
     setAnalysisError(null);
     try {
-      const result: AiAnalysis = await analyzeMistake({
-        recordId: record.id,
-        force: forceReanalyze,
-        title: record.title,
-        subject: record.subject,
-        topic: record.topic,
-        promptText: record.promptText,
-        ocrText: record.ocrText,
-        learnerAttemptText: record.learnerAttemptText,
-        teacherCorrectionText: record.teacherCorrectionText,
-        learnerReflection: record.learnerReflection,
-        depth: depthView,
-        thinkingLevel,
-        preferredModel,
-        images: record.attachments.map((a) => ({
-          dataUrl: a.dataUrl,
-          label: a.kind === 'question' ? 'Đề bài' : a.kind === 'attempt' ? 'Bài làm' : 'Sửa bài',
-        })),
+      const result: AiAnalysis = await analyzeMistake(
+        {
+          recordId: targetId,
+          force: forceReanalyze,
+          title: record.title,
+          subject: record.subject,
+          topic: record.topic,
+          promptText: record.promptText,
+          ocrText: record.ocrText,
+          learnerAttemptText: record.learnerAttemptText,
+          teacherCorrectionText: record.teacherCorrectionText,
+          learnerReflection: record.learnerReflection,
+          depth: depthView,
+          thinkingLevel,
+          preferredModel,
+          images: record.attachments.map((a) => ({
+            dataUrl: a.dataUrl,
+            label: a.kind === 'question' ? 'Đề bài' : a.kind === 'attempt' ? 'Bài làm' : 'Sửa bài',
+          })),
+        },
+        { signal: controller.signal }
+      );
+
+      if (!mountedRef.current || controller.signal.aborted) return;
+
+      await onUpdateRecord(targetId, (latest) => {
+        const userEditedDuringRun = latest.updatedAt !== startedUpdatedAt;
+        return {
+          ...latest,
+          subject: userEditedDuringRun ? latest.subject : result.subject || latest.subject,
+          topic: userEditedDuringRun ? latest.topic : result.topic || latest.topic,
+          errorCategory: userEditedDuringRun
+            ? latest.errorCategory
+            : result.errorDiagnosis?.category || latest.errorCategory,
+          rootCause: userEditedDuringRun
+            ? latest.rootCause
+            : result.errorDiagnosis?.rootCause || latest.rootCause,
+          firstIncorrectStepSummary: userEditedDuringRun
+            ? latest.firstIncorrectStepSummary
+            : result.firstIncorrectStep?.issue || latest.firstIncorrectStepSummary,
+          status: latest.status === 'new' ? 'learning' : latest.status,
+          hasReadExplanation: true,
+          analysis: result,
+          updatedAt: new Date().toISOString(),
+        };
       });
 
-      const updated: ErrorRecord = {
-        ...record,
-        subject: result.subject || record.subject,
-        topic: result.topic || record.topic,
-        errorCategory: result.errorDiagnosis?.category || record.errorCategory,
-        rootCause: result.errorDiagnosis?.rootCause || record.rootCause,
-        firstIncorrectStepSummary:
-          result.firstIncorrectStep?.issue || record.firstIncorrectStepSummary,
-        status: record.status === 'new' ? 'learning' : record.status,
-        hasReadExplanation: true,
-        analysis: result,
-        updatedAt: new Date().toISOString(),
-      };
-      onUpdateRecord(updated);
+      if (!mountedRef.current) return;
       if (result.similarExercises?.length > 0) {
         setSelectedExId(result.similarExercises[0].id);
       }
       setActiveTab('diagnosis');
     } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current) return;
       setAnalysisError((err as Error).message);
     } finally {
-      setAnalyzing(false);
-      onAiUsed?.();
+      if (mountedRef.current) {
+        setAnalyzing(false);
+        onAiUsed?.();
+      }
     }
   };
 
-  const handleSaveOcrEdit = () => {
-    onUpdateRecord({
-      ...record,
+  const handleSaveOcrEdit = async () => {
+    await onUpdateRecord(record.id, (latest) => ({
+      ...latest,
       ocrText: ocrDraft,
-      promptText: ocrDraft || record.promptText,
+      promptText: ocrDraft || latest.promptText,
       updatedAt: new Date().toISOString(),
-    });
+    }));
     setEditingOcr(false);
   };
 
   const handleConfirmHypothesis = (hyp: string) => {
     if (record.confirmedHypotheses.includes(hyp)) return;
-    onUpdateRecord({
-      ...record,
-      confirmedHypotheses: [...record.confirmedHypotheses, hyp],
-      updatedAt: new Date().toISOString(),
-    });
+    void onUpdateRecord(record.id, (latest) =>
+      latest.confirmedHypotheses.includes(hyp)
+        ? latest
+        : {
+            ...latest,
+            confirmedHypotheses: [...latest.confirmedHypotheses, hyp],
+            updatedAt: new Date().toISOString(),
+          }
+    );
   };
 
   const handleMarkExercise = async (ex: SimilarExercise) => {
@@ -177,128 +234,207 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
       setMarkingError('Vui lòng nhập bài làm hoặc tải ảnh lời giải mới trước khi chấm.');
       return;
     }
+
+    markingAbortRef.current?.abort();
+    const controller = new AbortController();
+    markingAbortRef.current = controller;
+
     setMarkingLoading(true);
     try {
-      const marking = await markAttempt({
-        questionPrompt: ex.prompt,
-        expectedAnswerKey: ex.answerKey,
-        rubric: ex.rubric,
-        originalErrorSummary: record.firstIncorrectStepSummary,
-        submittedText: attemptText,
-        preferredModel,
-        images: attemptImageDataUrl
-          ? [{ dataUrl: attemptImageDataUrl, label: 'Bài làm luyện tập' }]
-          : [],
-      });
+      let persistedAttemptImageUrl: string | undefined;
+      if (attemptImageDataUrl) {
+        const uid = auth.currentUser?.uid;
+        if (!uid) {
+          throw new Error('Phiên đăng nhập Google không còn hợp lệ. Vui lòng đăng nhập lại.');
+        }
+        const uploaded = await uploadAttachmentToFirestore(uid, {
+          recordId: record.id,
+          kind: 'review_attempt',
+          mimeType: 'image/jpeg',
+          fileName: `practice-${Date.now()}.jpg`,
+          sizeBytes: attemptImageDataUrl.length,
+          dataUrl: attemptImageDataUrl,
+        });
+        persistedAttemptImageUrl = uploaded.dataUrl;
+      }
+
+      const marking = await markAttempt(
+        {
+          questionPrompt: ex.prompt,
+          expectedAnswerKey: ex.answerKey,
+          rubric: ex.rubric,
+          originalErrorSummary: record.firstIncorrectStepSummary,
+          submittedText: attemptText,
+          preferredModel,
+          images: persistedAttemptImageUrl
+            ? [{ dataUrl: persistedAttemptImageUrl, label: 'Bài làm luyện tập' }]
+            : attemptImageDataUrl
+              ? [{ dataUrl: attemptImageDataUrl, label: 'Bài làm luyện tập' }]
+              : [],
+        },
+        { signal: controller.signal }
+      );
+
+      if (!mountedRef.current || controller.signal.aborted) return;
 
       const newAttempt = {
         id: `att-${Date.now()}`,
         exerciseId: ex.id,
         submittedText: attemptText || '(Nộp bằng ảnh)',
-        attachmentDataUrl: attemptImageDataUrl || undefined,
+        attachmentDataUrl: persistedAttemptImageUrl || attemptImageDataUrl || undefined,
         marking,
         score: marking.score,
         outcome: marking.outcome,
         submittedAt: new Date().toISOString(),
       };
 
-      onUpdateRecord({
-        ...record,
-        exerciseAttempts: [newAttempt, ...record.exerciseAttempts],
+      await onUpdateRecord(record.id, (latest) => ({
+        ...latest,
+        exerciseAttempts: [newAttempt, ...latest.exerciseAttempts],
         updatedAt: new Date().toISOString(),
-      });
-      setAttemptText('');
-      setAttemptImageDataUrl(null);
+      }));
+
+      if (mountedRef.current) {
+        setAttemptText('');
+        setAttemptImageDataUrl(null);
+      }
     } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current) return;
       setMarkingError((err as Error).message);
     } finally {
-      setMarkingLoading(false);
-      onAiUsed?.();
+      if (mountedRef.current) {
+        setMarkingLoading(false);
+        onAiUsed?.();
+      }
     }
   };
 
-  const handleAttemptImageFile = (files: FileList | null) => {
+  const handleAttemptImageFile = async (files: FileList | null) => {
     if (!files || !files[0]) return;
-    const file = files[0];
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-      setMarkingError('Chỉ chấp nhận ảnh PNG, JPG, JPEG hoặc WEBP.');
-      return;
+    setMarkingError(null);
+    try {
+      const compressed = await compressImageFile(files[0]);
+      setAttemptImageDataUrl(compressed.dataUrl);
+    } catch (err) {
+      setMarkingError((err as Error).message || 'Không thể xử lý ảnh bài làm.');
     }
-    const reader = new FileReader();
-    reader.onload = () => setAttemptImageDataUrl(String(reader.result || ''));
-    reader.readAsDataURL(file);
   };
 
-  const handleAddRecordAttachment = (files: FileList | null) => {
+  const handleAddRecordAttachment = async (files: FileList | null) => {
     if (!files || !files[0]) return;
-    const file = files[0];
-    const reader = new FileReader();
-    reader.onload = () => {
-      const att: Attachment = {
-        id: `att-${Date.now()}`,
+    setAttachmentError(null);
+    setAttachmentBusy(true);
+    try {
+      const uid = auth.currentUser?.uid;
+      if (!uid) {
+        throw new Error('Phiên đăng nhập Google không còn hợp lệ. Vui lòng đăng nhập lại.');
+      }
+      const file = files[0];
+      const compressed = await compressImageFile(file);
+      const uploaded = await uploadAttachmentToFirestore(uid, {
+        recordId: record.id,
         kind: 'attempt',
-        dataUrl: String(reader.result || ''),
-        mimeType: file.type,
+        mimeType: compressed.mimeType,
         fileName: file.name,
-        sizeBytes: file.size,
-        createdAt: new Date().toISOString(),
-      };
-      onUpdateRecord({
-        ...record,
-        attachments: [...record.attachments, att],
-        updatedAt: new Date().toISOString(),
+        sizeBytes: compressed.sizeBytes,
+        dataUrl: compressed.dataUrl,
       });
-    };
-    reader.readAsDataURL(file);
+      await onUpdateRecord(record.id, (latest) => ({
+        ...latest,
+        attachments: [...latest.attachments, uploaded],
+        updatedAt: new Date().toISOString(),
+      }));
+    } catch (err) {
+      setAttachmentError((err as Error).message || 'Không thể tải ảnh đính kèm lên.');
+    } finally {
+      setAttachmentBusy(false);
+    }
+  };
+
+  const handleRemoveAttachment = async (attId: string) => {
+    setAttachmentError(null);
+    setAttachmentBusy(true);
+    try {
+      if (onDeleteAttachment) {
+        await onDeleteAttachment(record.id, attId);
+      } else {
+        await onUpdateRecord(record.id, (latest) => ({
+          ...latest,
+          attachments: latest.attachments.filter((a) => a.id !== attId),
+          updatedAt: new Date().toISOString(),
+        }));
+      }
+    } catch (err) {
+      setAttachmentError((err as Error).message || 'Không thể xóa ảnh đính kèm.');
+    } finally {
+      setAttachmentBusy(false);
+    }
   };
 
   const handleCheckUnderstanding = async (ucId: string, question: string, expectedIdea: string) => {
     const answer = ucInputs[ucId]?.trim();
     if (!answer) return;
+    ucAbortRef.current?.abort();
+    const controller = new AbortController();
+    ucAbortRef.current = controller;
+
     setUcError(null);
     setUcLoadingId(ucId);
     try {
-      const res = await checkUnderstanding({
-        question,
-        expectedIdea,
-        userAnswer: answer,
-        preferredModel,
-      });
-      const existing = record.understandingResponses.filter((r) => r.checkId !== ucId);
-      onUpdateRecord({
-        ...record,
-        understandingResponses: [
-          ...existing,
-          {
-            checkId: ucId,
-            userAnswer: answer,
-            isClear: res.isClear,
-            feedback: res.feedback,
-            answeredAt: new Date().toISOString(),
-          },
-        ],
-        updatedAt: new Date().toISOString(),
+      const res = await checkUnderstanding(
+        {
+          question,
+          expectedIdea,
+          userAnswer: answer,
+          preferredModel,
+        },
+        { signal: controller.signal }
+      );
+      if (!mountedRef.current || controller.signal.aborted) return;
+      await onUpdateRecord(record.id, (latest) => {
+        const existing = latest.understandingResponses.filter((r) => r.checkId !== ucId);
+        return {
+          ...latest,
+          understandingResponses: [
+            ...existing,
+            {
+              checkId: ucId,
+              userAnswer: answer,
+              isClear: res.isClear,
+              feedback: res.feedback,
+              answeredAt: new Date().toISOString(),
+            },
+          ],
+          updatedAt: new Date().toISOString(),
+        };
       });
     } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current) return;
       setUcError((err as Error).message);
     } finally {
-      setUcLoadingId(null);
-      onAiUsed?.();
+      if (mountedRef.current) {
+        setUcLoadingId(null);
+        onAiUsed?.();
+      }
     }
   };
 
   const handleReportSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!record.analysis) return;
-    onUpdateRecord({
-      ...record,
-      analysis: {
-        ...record.analysis,
-        reportedIncorrect: true,
-        reportReason: reportText.trim() || 'Học sinh đánh dấu cần xem lại giải thích AI.',
-      },
-      updatedAt: new Date().toISOString(),
-    });
+    void onUpdateRecord(record.id, (latest) =>
+      latest.analysis
+        ? {
+            ...latest,
+            analysis: {
+              ...latest.analysis,
+              reportedIncorrect: true,
+              reportReason: reportText.trim() || 'Học sinh đánh dấu cần xem lại giải thích AI.',
+            },
+            updatedAt: new Date().toISOString(),
+          }
+        : latest
+    );
     setShowReportBox(false);
   };
 
@@ -321,6 +457,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
   };
 
   const analysis = record.analysis;
+  const effectiveStatus = evaluateRecordStatus(record);
   const activeExercise =
     analysis?.similarExercises.find((e) => e.id === selectedExId) ||
     analysis?.similarExercises[0];
@@ -335,7 +472,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {/* Header */}
       <header className="pb-5 border-b border-[#E7E5D8] space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -351,7 +488,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => runGeminiAnalysis(Boolean(analysis))}
+              onClick={() => void runGeminiAnalysis(Boolean(analysis))}
               disabled={analyzing}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#245A2E] text-[#FAFAEF] text-xs font-semibold hover:bg-[#173D24] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -380,7 +517,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
           </div>
         </div>
 
-        <div>
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#718071] mb-1.5">
             <span className="font-medium text-[#3F7334]">{record.subject}</span>
             <span aria-hidden="true">·</span>
@@ -388,11 +525,11 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
             <span aria-hidden="true">·</span>
             <span>{ERROR_CATEGORY_LABELS[record.errorCategory]}</span>
             <span aria-hidden="true">·</span>
-            <StatusIndicator status={record.status} />
+            <StatusIndicator status={effectiveStatus} />
           </div>
 
-          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#173D24] leading-snug">
-            {record.title}
+          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#173D24] leading-snug break-words">
+            <MathText text={record.title} />
           </h1>
 
           <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#718071] tabular-nums">
@@ -417,7 +554,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
           <span>{analysisError}</span>
           <button
             type="button"
-            onClick={() => runGeminiAnalysis(Boolean(analysis))}
+            onClick={() => void runGeminiAnalysis(Boolean(analysis))}
             className="px-3 py-1.5 rounded-lg bg-[#B84B43] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
           >
             Thử lại
@@ -426,7 +563,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
       )}
 
       {/* Notebook Tabs */}
-      <nav aria-label="Các trang phân tích lỗi sai" className="border-b border-[#E7E5D8] overflow-x-auto">
+      <nav aria-label="Các trang phân tích lỗi sai" className="border-b border-[#E7E5D8] overflow-x-auto max-w-full">
         <div className="flex items-center gap-1 min-w-max">
           {tabs.map((tab) => {
             const isActive = activeTab === tab.id;
@@ -435,7 +572,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-3.5 sm:px-4 py-2.5 text-xs sm:text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isActive
                     ? 'border-[#245A2E] text-[#173D24] font-semibold'
                     : 'border-transparent text-[#718071] hover:text-[#23352A]'
@@ -449,12 +586,12 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
       </nav>
 
       {/* Notebook Surface */}
-      <div className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-6 sm:p-8">
+      <div className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-4 sm:p-8 min-w-0">
         {/* TAB 1: ORIGINAL */}
         {activeTab === 'original' && (
           <div className="space-y-8">
             <section className="space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-lg font-semibold text-[#173D24]">
                   Đề bài gốc
                 </h2>
@@ -480,7 +617,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
                   />
                   <button
                     type="button"
-                    onClick={handleSaveOcrEdit}
+                    onClick={() => void handleSaveOcrEdit()}
                     className="px-4 py-2 rounded-lg bg-[#245A2E] text-[#FAFAEF] text-xs font-semibold cursor-pointer"
                   >
                     Lưu văn bản đã sửa
@@ -503,7 +640,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
               {record.learnerReflection && (
                 <p className="text-sm text-[#718071]">
                   <strong className="text-[#23352A]">Ghi chú suy nghĩ lúc làm bài:</strong>{' '}
-                  {record.learnerReflection}
+                  <MathText text={record.learnerReflection} />
                 </p>
               )}
             </section>
@@ -520,35 +657,62 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
             )}
 
             <section className="pt-6 border-t border-[#E7E5D8] space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-lg font-semibold text-[#173D24]">
                   Hình ảnh đính kèm
                 </h2>
                 <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E7E5D8] bg-[#F1F4EA] text-xs font-medium text-[#173D24] cursor-pointer">
                   <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Thêm ảnh</span>
+                  <span>{attachmentBusy ? 'Đang xử lý...' : 'Thêm ảnh'}</span>
                   <input
                     type="file"
                     accept="image/png,image/jpeg,image/webp"
-                    onChange={(e) => handleAddRecordAttachment(e.target.files)}
+                    onChange={(e) => {
+                      void handleAddRecordAttachment(e.target.files);
+                      e.target.value = '';
+                    }}
                     className="sr-only"
                   />
                 </label>
               </div>
+
+              <p className="text-xs text-[#718071] flex items-start gap-1.5">
+                <Info className="w-3.5 h-3.5 text-[#245A2E] shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  Ảnh được tự động nén gọn và lưu riêng theo tài khoản. Tránh đưa thông tin cá nhân nhạy cảm vào ảnh trước khi gửi Gemini AI Free Tier phân tích.
+                </span>
+              </p>
+
+              {attachmentError && (
+                <div role="alert" className="text-xs text-[#B84B43]">
+                  {attachmentError}
+                </div>
+              )}
+
               {record.attachments.length === 0 ? (
                 <p className="text-sm text-[#718071]">Chưa có ảnh chụp đính kèm cho bản ghi này.</p>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
                   {record.attachments.map((att) => (
                     <figure key={att.id} className="border border-[#E7E5D8] rounded-lg overflow-hidden bg-[#F7F6ED]">
-                      <img
+                      <AttachmentImage
                         src={att.dataUrl}
                         alt={att.fileName}
-                        referrerPolicy="no-referrer"
                         className="w-full h-44 object-contain bg-white"
                       />
-                      <figcaption className="px-3 py-2 text-xs text-[#718071] truncate">
-                        {att.kind === 'question' ? 'Đề bài' : att.kind === 'attempt' ? 'Bài làm' : 'Đáp án'} · {att.fileName}
+                      <figcaption className="px-3 py-2 text-xs text-[#718071] flex items-center justify-between gap-2">
+                        <span className="truncate">
+                          {att.kind === 'question' ? 'Đề bài' : att.kind === 'attempt' ? 'Bài làm' : 'Đáp án'} · {att.fileName}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={attachmentBusy}
+                          onClick={() => void handleRemoveAttachment(att.id)}
+                          aria-label={`Xóa ảnh ${att.fileName}`}
+                          className="text-[#B84B43] hover:underline shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
                       </figcaption>
                     </figure>
                   ))}
@@ -570,7 +734,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
             </p>
             <button
               type="button"
-              onClick={() => runGeminiAnalysis(false)}
+              onClick={() => void runGeminiAnalysis(false)}
               disabled={analyzing}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#245A2E] text-[#FAFAEF] text-sm font-semibold hover:bg-[#173D24] disabled:opacity-60 cursor-pointer"
             >
@@ -705,7 +869,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
                 <h2 className="font-display text-xl font-semibold text-[#173D24]">
                   Kiến thức từ nền tảng
                 </h2>
-                <div className="flex items-center gap-1 p-1 bg-[#F1F4EA] rounded-lg">
+                <div className="flex items-center gap-1 p-1 bg-[#F1F4EA] rounded-lg max-w-full overflow-x-auto">
                   {(
                     [
                       { id: 'quick', label: 'Hiểu nhanh' },
@@ -887,7 +1051,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
                 Lộ trình tư duy giải bài
               </h2>
               <p className="text-sm text-[#718071]">
-                {analysis.thinkingPath.strategySelectionReason}
+                <MathText text={analysis.thinkingPath.strategySelectionReason} />
               </p>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -939,6 +1103,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
               <div className="space-y-5">
                 {analysis.methods.map((m, idx) => {
                   const alreadySaved = savedMethodTitles.includes(m.name);
+                  const condLimits = [...m.conditions, ...m.limitations];
                   return (
                     <div
                       key={idx}
@@ -1001,12 +1166,28 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
                         <div>
                           <strong className="text-[#173D24]">Điều kiện & giới hạn: </strong>
                           <span>
-                            {[...m.conditions, ...m.limitations].join('; ')}
+                            {condLimits.length > 0
+                              ? condLimits.map((item, i) => (
+                                  <span key={i}>
+                                    {i > 0 ? '; ' : ''}
+                                    <MathText text={item} />
+                                  </span>
+                                ))
+                              : 'Không có'}
                           </span>
                         </div>
                         <div>
                           <strong className="text-[#B84B43]">Bẫy thường gặp: </strong>
-                          <span>{m.commonTraps.join('; ') || 'Không có'}</span>
+                          <span>
+                            {m.commonTraps.length > 0
+                              ? m.commonTraps.map((trap, i) => (
+                                  <span key={i}>
+                                    {i > 0 ? '; ' : ''}
+                                    <MathText text={trap} />
+                                  </span>
+                                ))
+                              : 'Không có'}
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -1068,7 +1249,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
                 Bài tập tương tự & Vận dụng (5 mức độ)
               </h2>
 
-              <div className="flex flex-wrap gap-1.5 p-1 bg-[#F1F4EA] rounded-lg">
+              <div className="flex flex-wrap gap-1.5 p-1 bg-[#F1F4EA] rounded-lg max-w-full">
                 {analysis.similarExercises.map((ex) => (
                   <button
                     key={ex.id}
@@ -1086,10 +1267,14 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
               </div>
 
               {activeExercise && (
-                <div className="p-5 rounded-xl bg-[#F7F6ED] border border-[#E7E5D8] space-y-4">
+                <div className="p-4 sm:p-5 rounded-xl bg-[#F7F6ED] border border-[#E7E5D8] space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#718071]">
-                    <span>Kỹ năng kiểm tra: {activeExercise.skillTested}</span>
-                    <span>Định dạng: {activeExercise.expectedAnswerFormat}</span>
+                    <span>
+                      Kỹ năng kiểm tra: <MathText text={activeExercise.skillTested} />
+                    </span>
+                    <span>
+                      Định dạng: <MathText text={activeExercise.expectedAnswerFormat} />
+                    </span>
                   </div>
 
                   <div className="text-base font-medium text-[#173D24]">
@@ -1097,7 +1282,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
                   </div>
 
                   <p className="text-xs text-[#718071]">
-                    Mục tiêu: {activeExercise.learningObjective}
+                    Mục tiêu: <MathText text={activeExercise.learningObjective} />
                   </p>
 
                   {/* Submit New Attempt */}
@@ -1125,16 +1310,19 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
                           <input
                             type="file"
                             accept="image/png,image/jpeg,image/webp"
-                            onChange={(e) => handleAttemptImageFile(e.target.files)}
+                            onChange={(e) => {
+                              void handleAttemptImageFile(e.target.files);
+                              e.target.value = '';
+                            }}
                             className="sr-only"
                           />
                         </label>
                         {attemptImageDataUrl && (
-                          <span className="text-xs text-[#47764B]">Đã chọn ảnh bài làm</span>
+                          <span className="text-xs text-[#47764B]">Đã nén & chọn ảnh bài làm</span>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           onClick={() =>
@@ -1159,7 +1347,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
 
                         <button
                           type="button"
-                          onClick={() => handleMarkExercise(activeExercise)}
+                          onClick={() => void handleMarkExercise(activeExercise)}
                           disabled={markingLoading}
                           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#245A2E] text-[#FAFAEF] text-xs font-semibold hover:bg-[#173D24] disabled:opacity-60 cursor-pointer"
                         >
@@ -1172,6 +1360,10 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
                         </button>
                       </div>
                     </div>
+
+                    <p className="text-[11px] text-[#718071]">
+                      Lưu ý quyền riêng tư: Ảnh gửi chấm qua Gemini AI Free Tier không nên chứa thông tin cá nhân nhạy cảm.
+                    </p>
 
                     {markingError && (
                       <div role="alert" className="text-xs text-[#B84B43]">
@@ -1187,7 +1379,12 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
                         </div>
                         <div className="text-xs text-[#718071]">
                           <strong>Tiêu chí chấm: </strong>
-                          {activeExercise.rubric.join(' · ')}
+                          {activeExercise.rubric.map((r, i) => (
+                            <span key={i}>
+                              {i > 0 ? ' · ' : ''}
+                              <MathText text={r} />
+                            </span>
+                          ))}
                         </div>
                       </div>
                     )}
@@ -1201,7 +1398,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
                         key={att.id}
                         className="p-4 rounded-xl bg-[#FAFAEF] border border-[#E7E5D8] space-y-2 text-sm"
                       >
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-semibold text-[#173D24]">
                             Kết quả chấm: {att.score}/100 (
                             {att.outcome === 'correct'
@@ -1291,12 +1488,12 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
                             setUcInputs((prev) => ({ ...prev, [uc.id]: e.target.value }))
                           }
                           placeholder="Trả lời ngắn bằng ngôn ngữ của bạn..."
-                          className="flex-1 px-3 py-2 text-sm bg-[#FAFAEF] border border-[#E7E5D8] rounded-lg"
+                          className="flex-1 min-w-0 px-3 py-2 text-sm bg-[#FAFAEF] border border-[#E7E5D8] rounded-lg"
                         />
                         <button
                           type="button"
                           onClick={() =>
-                            handleCheckUnderstanding(uc.id, uc.question, uc.expectedIdea)
+                            void handleCheckUnderstanding(uc.id, uc.question, uc.expectedIdea)
                           }
                           disabled={ucLoadingId === uc.id}
                           className="px-4 py-2 rounded-lg bg-[#245A2E] text-[#FAFAEF] text-xs font-semibold hover:bg-[#173D24] whitespace-nowrap cursor-pointer"
@@ -1331,7 +1528,7 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
               <div className="p-4 rounded-xl bg-[#F7F6ED] border border-[#E7E5D8]">
                 <div className="text-xs text-[#718071]">Trạng thái làm chủ</div>
                 <div className="mt-1.5">
-                  <StatusIndicator status={record.status} />
+                  <StatusIndicator status={effectiveStatus} />
                 </div>
               </div>
               <div className="p-4 rounded-xl bg-[#F7F6ED] border border-[#E7E5D8]">
@@ -1383,7 +1580,9 @@ export const ErrorDetailView: React.FC<ErrorDetailViewProps> = ({
                           {new Date(log.reviewedAt).toLocaleString('vi-VN')}
                         </span>
                       </div>
-                      <p className="text-[#23352A]">{log.feedback}</p>
+                      <p className="text-[#23352A]">
+                        <MathText text={log.feedback} />
+                      </p>
                     </li>
                   ))}
                 </ul>

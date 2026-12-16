@@ -12,6 +12,11 @@
     font-family: var(--font-sans);
     color: #23352A;
     background-color: #F7F6ED;
+    overflow-x: clip;
+  }
+
+  body {
+    overflow-x: clip;
   }
 
   h1, h2, .font-display {
@@ -29,10 +34,14 @@
 
 .katex {
   font-size: 1.02em;
+  max-width: 100%;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .katex-display {
   margin: 0.75rem 0;
+  max-width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
   padding: 0.25rem 0;

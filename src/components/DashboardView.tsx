@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ArrowRight, BookOpen, Compass, Plus, RotateCw } from 'lucide-react';
 import type { ErrorRecord, NavSection } from '../types/sen';
 import { computeProgressMetrics, ERROR_CATEGORY_LABELS } from '../utils/notebookLogic';
-import { isDueForReview } from '../utils/fsrs';
+import { evaluateRecordStatus, isDueForReview } from '../utils/fsrs';
+import { MathText } from './MathText';
 import { StatusIndicator } from './StatusIndicator';
 
 interface DashboardViewProps {
@@ -13,8 +14,8 @@ interface DashboardViewProps {
   onNavigate: (nav: NavSection) => void;
   onOpenRecord: (id: string) => void;
   onStartReview: (id?: string) => void;
-  onSeedDemo?: () => void;
-  onImportLegacyLocal?: () => void;
+  onSeedDemo?: (mode: 'merge' | 'replace') => Promise<void>;
+  onImportLegacyLocal?: (mode: 'merge' | 'replace') => Promise<void>;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -28,6 +29,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onSeedDemo,
   onImportLegacyLocal,
 }) => {
+  const [confirmLegacyMode, setConfirmLegacyMode] = useState(false);
+  const [busyAction, setBusyAction] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
   const metrics = computeProgressMetrics(records);
   const activeRecords = records.filter((r) => !r.archived);
   const dueTodayTotal = metrics.dueTodayCount + metrics.overdueCount;
@@ -41,6 +46,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     .slice(0, 5);
 
+  const handleSeedClick = async () => {
+    if (!onSeedDemo || busyAction) return;
+    setActionError(null);
+    setBusyAction(true);
+    try {
+      await onSeedDemo('merge');
+    } catch (err) {
+      setActionError((err as Error).message || 'Không thể nạp bài mẫu.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleLegacyImport = async (mode: 'merge' | 'replace') => {
+    if (!onImportLegacyLocal || busyAction) return;
+    setActionError(null);
+    setBusyAction(true);
+    try {
+      await onImportLegacyLocal(mode);
+      setConfirmLegacyMode(false);
+    } catch (err) {
+      setActionError((err as Error).message || 'Không thể nhập dữ liệu cũ.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   return (
     <div className="space-y-8">
       {welcomeNotice && (
@@ -52,18 +84,59 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
+      {actionError && (
+        <div
+          role="alert"
+          className="p-4 rounded-xl bg-[#B84B43]/10 border border-[#B84B43]/30 text-sm text-[#B84B43]"
+        >
+          {actionError}
+        </div>
+      )}
+
       {hasLegacyLocal && onImportLegacyLocal && (
-        <div className="p-4 rounded-xl bg-[#F1F4EA] border border-[#E7E5D8] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="text-sm text-[#23352A]">
-            Phát hiện dữ liệu sổ tay cũ trên trình duyệt này. Bạn có muốn chuyển vào tài khoản cá nhân hiện tại không?
+        <div className="p-4 rounded-xl bg-[#F1F4EA] border border-[#E7E5D8] space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-sm text-[#23352A]">
+              Phát hiện dữ liệu sổ tay cũ trên trình duyệt này. Bạn có muốn chuyển vào tài khoản cá nhân hiện tại không?
+            </div>
+            {!confirmLegacyMode && (
+              <button
+                type="button"
+                onClick={() => setConfirmLegacyMode(true)}
+                className="px-4 py-2 rounded-lg bg-[#245A2E] text-[#FAFAEF] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Nhập dữ liệu cũ vào tài khoản
+              </button>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={onImportLegacyLocal}
-            className="px-4 py-2 rounded-lg bg-[#245A2E] text-[#FAFAEF] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Nhập dữ liệu cũ vào tài khoản
-          </button>
+          {confirmLegacyMode && (
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E7E5D8]">
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleLegacyImport('merge')}
+                className="px-3.5 py-1.5 rounded-lg bg-[#245A2E] text-[#FAFAEF] text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                Gộp vào sổ tay hiện tại
+              </button>
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleLegacyImport('replace')}
+                className="px-3.5 py-1.5 rounded-lg border border-[#B84B43]/40 bg-[#B84B43]/10 text-[#B84B43] text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                Thay thế toàn bộ dữ liệu cũ
+              </button>
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => setConfirmLegacyMode(false)}
+                className="px-3 py-1.5 rounded-lg bg-[#FAFAEF] border border-[#E7E5D8] text-xs font-medium cursor-pointer"
+              >
+                Hủy
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -108,10 +181,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {onSeedDemo && (
               <button
                 type="button"
-                onClick={onSeedDemo}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#E7E5D8] bg-[#F1F4EA] text-[#173D24] text-sm font-semibold hover:bg-[#E9EDDF] transition-colors cursor-pointer"
+                disabled={busyAction}
+                onClick={() => void handleSeedClick()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#E7E5D8] bg-[#F1F4EA] text-[#173D24] text-sm font-semibold hover:bg-[#E9EDDF] transition-colors cursor-pointer disabled:opacity-60"
               >
-                <span>Nạp 3 bài mẫu để trải nghiệm</span>
+                <span>{busyAction ? 'Đang nạp...' : 'Nạp 3 bài mẫu để trải nghiệm'}</span>
               </button>
             )}
           </div>
@@ -187,7 +261,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           onClick={() => onOpenRecord(rec.id)}
                           className="text-left text-sm font-medium text-[#23352A] hover:text-[#245A2E] line-clamp-1 cursor-pointer"
                         >
-                          {rec.title}
+                          <MathText text={rec.title} />
                         </button>
                         <div className="mt-1 text-xs text-[#718071] flex flex-wrap items-center gap-x-2 gap-y-0.5">
                           <span>{rec.subject}</span>
@@ -235,7 +309,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         onClick={() => onOpenRecord(rec.id)}
                         className="text-left text-sm font-medium text-[#23352A] hover:text-[#245A2E] line-clamp-1 cursor-pointer"
                       >
-                        {rec.title}
+                        <MathText text={rec.title} />
                       </button>
                       <div className="mt-1 text-xs text-[#718071] flex flex-wrap items-center gap-x-2">
                         <span>{rec.subject}</span>
@@ -247,7 +321,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         </span>
                       </div>
                     </div>
-                    <StatusIndicator status={rec.status} />
+                    <StatusIndicator status={evaluateRecordStatus(rec)} />
                   </li>
                 ))}
               </ul>

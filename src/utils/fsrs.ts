@@ -134,15 +134,20 @@ export function evaluateRecordStatus(record: ErrorRecord, now: Date = new Date()
     (hasTransferOrHardExercise || hasSuccessfulExercise);
 
   if (hasEvidenceForMastery) {
-    return 'mastered';
-  }
-
-  if (record.reviewLogs.length === 0 && !record.analysis && record.exerciseAttempts.length === 0) {
-    return 'new';
+    return isDueForReview(record.reviewCard, now) ? 'due' : 'mastered';
   }
 
   if (isDueForReview(record.reviewCard, now)) {
     return 'due';
+  }
+
+  if (
+    record.status === 'new' &&
+    record.reviewLogs.length === 0 &&
+    !record.analysis &&
+    record.exerciseAttempts.length === 0
+  ) {
+    return 'new';
   }
 
   return 'learning';

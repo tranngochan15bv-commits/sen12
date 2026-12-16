@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { CheckCircle2, Eye, EyeOff, ImagePlus, Loader2, RotateCw } from 'lucide-react';
 import type { ErrorRecord, GeminiModelId, MarkingResult, ReviewRating } from '../types/sen';
-import { getReviewBucket, scheduleReview } from '../utils/fsrs';
+import { evaluateRecordStatus, getReviewBucket, scheduleReview } from '../utils/fsrs';
 import { markAttempt } from '../services/geminiClient';
+import { compressImageFile } from '../utils/imageCompression';
 import { MathText } from './MathText';
 import { StatusIndicator } from './StatusIndicator';
 
@@ -101,11 +102,15 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
     setSessionNotice(null);
   };
 
-  const handleImageSelect = (files: FileList | null) => {
+  const handleImageSelect = async (files: FileList | null) => {
     if (!files || !files[0]) return;
-    const reader = new FileReader();
-    reader.onload = () => setAttemptImage(String(reader.result || ''));
-    reader.readAsDataURL(files[0]);
+    setMarkingError(null);
+    try {
+      const compressed = await compressImageFile(files[0]);
+      setAttemptImage(compressed.dataUrl);
+    } catch (err) {
+      setMarkingError((err as Error).message || 'Không thể xử lý ảnh ôn tập.');
+    }
   };
 
   const handleMarkWithGemini = async () => {
@@ -162,7 +167,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
         : buckets.upcoming;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       <div className="pb-5 border-b border-[#E7E5D8]">
         <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#173D24]">
           Ôn tập theo khoảng cách (FSRS)
@@ -181,14 +186,14 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
 
       {/* Active Review Session */}
       {activeRecord ? (
-        <section className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-6 sm:p-8 space-y-6">
+        <section className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-5 sm:p-8 space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#E7E5D8]">
-            <div>
+            <div className="min-w-0">
               <div className="text-xs font-medium text-[#3F7334]">
                 {activeRecord.subject} · {activeRecord.topic}
               </div>
-              <h2 className="font-display text-xl font-semibold text-[#173D24] mt-0.5">
-                {activeRecord.title}
+              <h2 className="font-display text-xl font-semibold text-[#173D24] mt-0.5 break-words">
+                <MathText text={activeRecord.title} />
               </h2>
             </div>
             <button
@@ -234,16 +239,19 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                   <input
                     type="file"
                     accept="image/png,image/jpeg,image/webp"
-                    onChange={(e) => handleImageSelect(e.target.files)}
+                    onChange={(e) => {
+                      void handleImageSelect(e.target.files);
+                      e.target.value = '';
+                    }}
                     className="sr-only"
                   />
                 </label>
                 {attemptImage && (
-                  <span className="text-xs text-[#47764B]">Đã đính kèm ảnh ôn tập</span>
+                  <span className="text-xs text-[#47764B]">Đã nén & đính kèm ảnh ôn tập</span>
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setRevealOldSolution((v) => !v)}
@@ -259,7 +267,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
 
                 <button
                   type="button"
-                  onClick={handleMarkWithGemini}
+                  onClick={() => void handleMarkWithGemini()}
                   disabled={markingLoading}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#245A2E] text-[#FAFAEF] text-xs font-semibold hover:bg-[#173D24] disabled:opacity-60 cursor-pointer"
                 >
@@ -273,6 +281,10 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
               </div>
             </div>
 
+            <p className="text-[11px] text-[#718071]">
+              Lưu ý quyền riêng tư: Tránh để lộ thông tin cá nhân trên ảnh khi gửi chấm bài qua Gemini AI Free Tier.
+            </p>
+
             {markingError && (
               <div role="alert" className="text-xs text-[#B84B43]">
                 {markingError}
@@ -283,7 +295,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
           {/* Marking Feedback */}
           {markingResult && (
             <div className="p-5 rounded-xl bg-[#F1F4EA] border border-[#E7E5D8] space-y-2 text-sm">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <strong className="text-[#173D24]">
                   Gemini AI chấm: {markingResult.score}/100
                 </strong>
@@ -326,7 +338,12 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                 </div>
               ) : (
                 <div className="text-xs text-[#718071]">
-                  Đáp án tham chiếu: {activeRecord.teacherCorrectionText || 'Chưa có'}
+                  Đáp án tham chiếu:{' '}
+                  {activeRecord.teacherCorrectionText ? (
+                    <MathText text={activeRecord.teacherCorrectionText} />
+                  ) : (
+                    'Chưa có'
+                  )}
                 </div>
               )}
             </div>
@@ -390,7 +407,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
       ) : (
         <>
           {/* Queue Tabs */}
-          <div className="flex flex-wrap gap-1 p-1 bg-[#E9EDDF] rounded-lg w-fit">
+          <div className="flex flex-wrap gap-1 p-1 bg-[#E9EDDF] rounded-lg max-w-full sm:w-fit">
             {(
               [
                 { id: 'due_today', label: `Cần ôn hôm nay (${buckets.dueToday.length})` },
@@ -403,7 +420,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setQueueTab(t.id)}
-                className={`px-3.5 py-2 rounded-md text-xs sm:text-sm font-medium whitespace-nowrap cursor-pointer ${
+                className={`px-3 py-2 rounded-md text-xs sm:text-sm font-medium whitespace-nowrap cursor-pointer ${
                   queueTab === t.id
                     ? 'bg-[#FAFAEF] text-[#173D24] shadow-xs'
                     : 'text-[#718071] hover:text-[#23352A]'
@@ -415,7 +432,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
           </div>
 
           {queueTab === 'history' ? (
-            <div className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-6">
+            <div className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-5 sm:p-6">
               {allCompletedLogs.length === 0 ? (
                 <p className="text-sm text-[#718071] text-center py-6">
                   Bạn chưa hoàn thành lượt ôn tập nào.
@@ -424,16 +441,16 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                 <ul className="divide-y divide-[#E7E5D8]">
                   {allCompletedLogs.map((item, idx) => (
                     <li key={idx} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div>
+                      <div className="min-w-0">
                         <button
                           type="button"
                           onClick={() => onOpenRecord(item.recordId)}
-                          className="text-sm font-medium text-[#173D24] hover:underline cursor-pointer"
+                          className="text-sm font-medium text-[#173D24] hover:underline cursor-pointer text-left"
                         >
-                          {item.recordTitle}
+                          <MathText text={item.recordTitle} />
                         </button>
                         <div className="text-xs text-[#718071] mt-0.5">
-                          {item.subject} · {item.feedback}
+                          {item.subject} · <MathText text={item.feedback} />
                         </div>
                       </div>
                       <div className="text-xs text-[#718071] tabular-nums shrink-0">
@@ -461,10 +478,10 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                       <span aria-hidden="true">·</span>
                       <span>{rec.topic}</span>
                       <span aria-hidden="true">·</span>
-                      <StatusIndicator status={rec.status} />
+                      <StatusIndicator status={evaluateRecordStatus(rec)} />
                     </div>
-                    <h3 className="font-display text-lg font-semibold text-[#173D24]">
-                      {rec.title}
+                    <h3 className="font-display text-lg font-semibold text-[#173D24] break-words">
+                      <MathText text={rec.title} />
                     </h3>
                     <div className="text-xs text-[#718071] mt-1 tabular-nums">
                       Hạn ôn: {new Date(rec.reviewCard.dueAt).toLocaleDateString('vi-VN')} · Độ ổn định:{' '}

@@ -1,135 +1,39 @@
 import React, { useState } from 'react';
-import {
-  AlertCircle,
-  BookMarked,
-  CheckCircle2,
-  Eye,
-  EyeOff,
-  Loader2,
-  Lock,
-  Mail,
-  User,
-} from 'lucide-react';
-import type { AuthUser, UserSettings } from '../types/sen';
-import { loginAccount, registerAccount } from '../services/apiClient';
+import { signInWithPopup } from 'firebase/auth';
+import { AlertCircle, BookMarked, Loader2, ShieldCheck } from 'lucide-react';
+import { auth, googleProvider } from '../services/firebase';
 
 interface AuthViewsProps {
-  mode: 'login' | 'register';
-  onSwitchMode: (mode: 'login' | 'register') => void;
   sessionNotice?: string | null;
-  onAuthSuccess: (data: {
-    user: AuthUser;
-    settings: UserSettings;
-    notice?: string;
-  }) => void;
 }
 
-export const AuthViews: React.FC<AuthViewsProps> = ({
-  mode,
-  onSwitchMode,
-  sessionNotice,
-  onAuthSuccess,
-}) => {
-  // Login state
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [showLoginPassword, setShowLoginPassword] = useState(false);
-  const [rememberMe, setRememberMe] = useState(true);
-
-  // Register state
-  const [fullName, setFullName] = useState('');
-  const [regEmail, setRegEmail] = useState('');
-  const [regPassword, setRegPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showRegPassword, setShowRegPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-
+export const AuthViews: React.FC<AuthViewsProps> = ({ sessionNotice }) => {
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  const handleSwitch = (nextMode: 'login' | 'register') => {
-    setErrorMessage(null);
-    setSuccessMessage(null);
-    onSwitchMode(nextMode);
-  };
-
-  const handleLoginSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMessage(null);
-    setSuccessMessage(null);
-
-    const emailTrimmed = loginEmail.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(emailTrimmed)) {
-      setErrorMessage('Vui lòng nhập địa chỉ email hợp lệ.');
-      return;
-    }
-    if (!loginPassword) {
-      setErrorMessage('Vui lòng nhập mật khẩu.');
-      return;
-    }
-
+  const handleGoogleSignIn = async () => {
+    if (loading) return;
     setLoading(true);
-    try {
-      const res = await loginAccount({
-        email: emailTrimmed,
-        password: loginPassword,
-        rememberMe,
-      });
-      onAuthSuccess({
-        user: res.user,
-        settings: res.settings,
-      });
-    } catch (err) {
-      setErrorMessage((err as Error).message || 'Đăng nhập thất bại.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleRegisterSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
     setErrorMessage(null);
-    setSuccessMessage(null);
-
-    const trimmedName = fullName.trim();
-    const trimmedEmail = regEmail.trim().toLowerCase();
-
-    if (trimmedName.length < 2) {
-      setErrorMessage('Họ và tên phải có ít nhất 2 ký tự.');
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmedEmail)) {
-      setErrorMessage('Địa chỉ email không đúng định dạng.');
-      return;
-    }
-    if (regPassword.length < 6) {
-      setErrorMessage('Mật khẩu phải có ít nhất 6 ký tự.');
-      return;
-    }
-    if (regPassword !== confirmPassword) {
-      setErrorMessage('Mật khẩu xác nhận chưa trùng khớp.');
-      return;
-    }
-
-    setLoading(true);
     try {
-      const res = await registerAccount({
-        fullName: trimmedName,
-        email: trimmedEmail,
-        password: regPassword,
-        confirmPassword,
-        rememberMe: true,
-      });
-      setSuccessMessage('Đăng ký thành công! Đang mở sổ tay cá nhân của bạn...');
-      onAuthSuccess({
-        user: res.user,
-        settings: res.settings,
-        notice: `Chào mừng ${res.user.fullName}! Tài khoản và sổ tay riêng của bạn đã được tạo.`,
-      });
+      await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setErrorMessage((err as Error).message || 'Không thể đăng ký tài khoản.');
-    } finally {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setErrorMessage('Bạn đã đóng cửa sổ đăng nhập Google trước khi hoàn tất.');
+      } else if (code === 'auth/popup-blocked') {
+        setErrorMessage(
+          'Trình duyệt đang chặn cửa sổ bật lên (pop-up). Vui lòng cho phép pop-up và thử lại.'
+        );
+      } else if (code === 'auth/network-request-failed') {
+        setErrorMessage(
+          'Không thể kết nối tới dịch vụ xác thực Google. Vui lòng kiểm tra mạng và thử lại.'
+        );
+      } else {
+        setErrorMessage(
+          (err as Error).message || 'Không thể đăng nhập bằng Google lúc này. Vui lòng thử lại.'
+        );
+      }
       setLoading(false);
     }
   };
@@ -154,39 +58,22 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
         </div>
 
         <div className="mt-10 pt-8 border-t border-[#245A2E] space-y-3 text-xs sm:text-sm text-[#E9EDDF]/80">
-          <div>· Mỗi tài khoản sở hữu không gian sổ tay & thư viện phương pháp riêng tư.</div>
-          <div>· Toàn bộ phân tích từ Gemini AI và lịch sử ôn tập được lưu an toàn theo tài khoản.</div>
-          <div>· Học tập vẫn vận hành trơn tru ngay cả khi tạm ngừng kết nối AI.</div>
+          <div>· Mỗi tài khoản Google sở hữu không gian sổ tay & thư viện phương pháp riêng tư trên Cloud Firestore.</div>
+          <div>· Toàn bộ phân tích từ Gemini AI, hình ảnh đã nén và lịch ôn tập FSRS đồng bộ bền vững giữa các phiên làm việc.</div>
+          <div>· Quyền truy cập được bảo vệ nghiêm ngặt theo định danh người dùng đã xác thực.</div>
         </div>
       </aside>
 
-      {/* Right Auth Form Panel */}
-      <main className="flex-1 flex items-center justify-center p-6 sm:p-12">
+      {/* Right Google Sign-In Panel */}
+      <main className="flex-1 flex items-center justify-center p-5 sm:p-12">
         <div className="w-full max-w-md bg-[#FAFAEF] border border-[#E7E5D8] rounded-2xl p-6 sm:p-8 space-y-6">
-          {/* Switch Tabs */}
-          <div className="flex items-center gap-1 p-1 bg-[#E9EDDF] rounded-lg">
-            <button
-              type="button"
-              onClick={() => handleSwitch('login')}
-              className={`flex-1 py-2 text-sm font-medium rounded-md transition-colors cursor-pointer ${
-                mode === 'login'
-                  ? 'bg-[#FAFAEF] text-[#173D24] font-semibold shadow-xs'
-                  : 'text-[#718071] hover:text-[#23352A]'
-              }`}
-            >
-              Đăng nhập
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSwitch('register')}
-              className={`flex-1 py-2 text-sm font-medium rounded-md transition-colors cursor-pointer ${
-                mode === 'register'
-                  ? 'bg-[#FAFAEF] text-[#173D24] font-semibold shadow-xs'
-                  : 'text-[#718071] hover:text-[#23352A]'
-              }`}
-            >
-              Đăng ký
-            </button>
+          <div>
+            <h2 className="font-display text-2xl font-semibold text-[#173D24]">
+              Đăng nhập vào Sổ tay Lỗi sai
+            </h2>
+            <p className="text-xs sm:text-sm text-[#718071] mt-1.5 leading-relaxed">
+              Đăng nhập bằng tài khoản Google của bạn để đồng bộ an toàn các bản ghi lỗi sai, thư viện phương pháp và lượt sử dụng Gemini AI.
+            </p>
           </div>
 
           {sessionNotice && !errorMessage && (
@@ -209,257 +96,43 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
             </div>
           )}
 
-          {successMessage && (
-            <div
-              role="status"
-              className="p-3.5 rounded-xl bg-[#47764B]/10 border border-[#47764B]/30 text-xs sm:text-sm text-[#173D24] flex items-start gap-2.5"
-            >
-              <CheckCircle2 className="w-4 h-4 text-[#47764B] shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{successMessage}</span>
-            </div>
-          )}
-
-          {mode === 'login' ? (
-            <form onSubmit={handleLoginSubmit} className="space-y-4" noValidate>
-              <div>
-                <h2 className="font-display text-2xl font-semibold text-[#173D24]">
-                  Đăng nhập sổ tay
-                </h2>
-                <p className="text-xs sm:text-sm text-[#718071] mt-1">
-                  Truy cập các bản ghi lỗi sai, phân tích Gemini AI và lịch ôn tập của riêng bạn.
-                </p>
-              </div>
-
-              <div>
-                <label htmlFor="login-email" className="block text-xs font-semibold text-[#23352A] mb-1.5">
-                  Email
-                </label>
-                <div className="relative">
-                  <Mail
-                    className="w-4 h-4 text-[#718071] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                    aria-hidden="true"
-                  />
-                  <input
-                    id="login-email"
-                    type="email"
-                    autoComplete="email"
-                    required
-                    value={loginEmail}
-                    onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder="hocsinh@example.com"
-                    className="w-full pl-9 pr-3 py-2.5 text-sm bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="login-password" className="block text-xs font-semibold text-[#23352A] mb-1.5">
-                  Mật khẩu
-                </label>
-                <div className="relative">
-                  <Lock
-                    className="w-4 h-4 text-[#718071] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                    aria-hidden="true"
-                  />
-                  <input
-                    id="login-password"
-                    type={showLoginPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    required
-                    value={loginPassword}
-                    onChange={(e) => setLoginPassword(e.target.value)}
-                    placeholder="Nhập mật khẩu"
-                    className="w-full pl-9 pr-10 py-2.5 text-sm bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowLoginPassword((v) => !v)}
-                    aria-label={showLoginPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#718071] hover:text-[#23352A] cursor-pointer"
-                  >
-                    {showLoginPassword ? (
-                      <EyeOff className="w-4 h-4" aria-hidden="true" />
-                    ) : (
-                      <Eye className="w-4 h-4" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              <label className="flex items-center gap-2 text-xs sm:text-sm text-[#23352A] cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={rememberMe}
-                  onChange={(e) => setRememberMe(e.target.checked)}
-                  className="rounded border-[#E7E5D8] accent-[#245A2E]"
+          <button
+            type="button"
+            onClick={() => void handleGoogleSignIn()}
+            disabled={loading}
+            className="w-full flex items-center justify-center gap-3 py-3 px-4 rounded-lg bg-[#245A2E] text-[#FAFAEF] text-sm font-semibold hover:bg-[#173D24] disabled:opacity-60 transition-colors min-h-[48px] cursor-pointer"
+          >
+            {loading ? (
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#FAFAEF"
+                  d="M21.805 10.023H12.18v3.955h5.523c-.238 1.266-.956 2.34-2.036 3.062l3.29 2.553c1.918-1.768 3.023-4.371 3.023-7.46 0-.707-.064-1.39-.175-2.11z"
                 />
-                <span>Ghi nhớ phiên đăng nhập trên trình duyệt này</span>
-              </label>
+                <path
+                  fill="#E9EDDF"
+                  d="M12.18 22c2.742 0 5.04-.908 6.72-2.46l-3.29-2.553c-.91.61-2.073.972-3.43.972-2.64 0-4.877-1.782-5.676-4.178H3.108v2.633C4.78 19.735 8.214 22 12.18 22z"
+                />
+                <path
+                  fill="#F1DEAE"
+                  d="M6.504 13.781a5.884 5.884 0 0 1 0-3.562V7.586H3.108a9.822 9.822 0 0 0 0 8.828l3.396-2.633z"
+                />
+                <path
+                  fill="#FAFAEF"
+                  d="M12.18 6.041c1.491 0 2.83.513 3.884 1.52l2.912-2.912C17.216 3.009 14.918 2 12.18 2 8.214 2 4.78 4.265 3.108 7.586l3.396 2.633c.8-2.396 3.037-4.178 5.676-4.178z"
+                />
+              </svg>
+            )}
+            <span>{loading ? 'Đang mở đăng nhập Google...' : 'Tiếp tục với Google'}</span>
+          </button>
 
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#245A2E] text-[#FAFAEF] text-sm font-semibold hover:bg-[#173D24] disabled:opacity-60 transition-colors min-h-[44px] cursor-pointer"
-              >
-                {loading && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
-                <span>{loading ? 'Đang đăng nhập...' : 'Đăng nhập'}</span>
-              </button>
-
-              <p className="text-center text-xs sm:text-sm text-[#718071] pt-1">
-                Chưa có tài khoản?{' '}
-                <button
-                  type="button"
-                  onClick={() => handleSwitch('register')}
-                  className="font-semibold text-[#245A2E] hover:underline cursor-pointer"
-                >
-                  Đăng ký tài khoản mới
-                </button>
-              </p>
-            </form>
-          ) : (
-            <form onSubmit={handleRegisterSubmit} className="space-y-4" noValidate>
-              <div>
-                <h2 className="font-display text-2xl font-semibold text-[#173D24]">
-                  Tạo tài khoản mới
-                </h2>
-                <p className="text-xs sm:text-sm text-[#718071] mt-1">
-                  Thiết lập sổ tay lỗi sai riêng và bắt đầu phân tích bài tập cùng Gemini AI.
-                </p>
-              </div>
-
-              <div>
-                <label htmlFor="reg-fullname" className="block text-xs font-semibold text-[#23352A] mb-1.5">
-                  Họ và tên
-                </label>
-                <div className="relative">
-                  <User
-                    className="w-4 h-4 text-[#718071] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                    aria-hidden="true"
-                  />
-                  <input
-                    id="reg-fullname"
-                    type="text"
-                    autoComplete="name"
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Nguyễn Minh Anh"
-                    className="w-full pl-9 pr-3 py-2.5 text-sm bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="reg-email" className="block text-xs font-semibold text-[#23352A] mb-1.5">
-                  Email
-                </label>
-                <div className="relative">
-                  <Mail
-                    className="w-4 h-4 text-[#718071] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                    aria-hidden="true"
-                  />
-                  <input
-                    id="reg-email"
-                    type="email"
-                    autoComplete="email"
-                    required
-                    value={regEmail}
-                    onChange={(e) => setRegEmail(e.target.value)}
-                    placeholder="hocsinh@example.com"
-                    className="w-full pl-9 pr-3 py-2.5 text-sm bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="reg-password" className="block text-xs font-semibold text-[#23352A] mb-1.5">
-                  Mật khẩu (tối thiểu 6 ký tự)
-                </label>
-                <div className="relative">
-                  <Lock
-                    className="w-4 h-4 text-[#718071] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                    aria-hidden="true"
-                  />
-                  <input
-                    id="reg-password"
-                    type={showRegPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    required
-                    value={regPassword}
-                    onChange={(e) => setRegPassword(e.target.value)}
-                    placeholder="Ít nhất 6 ký tự"
-                    className="w-full pl-9 pr-10 py-2.5 text-sm bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowRegPassword((v) => !v)}
-                    aria-label={showRegPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#718071] hover:text-[#23352A] cursor-pointer"
-                  >
-                    {showRegPassword ? (
-                      <EyeOff className="w-4 h-4" aria-hidden="true" />
-                    ) : (
-                      <Eye className="w-4 h-4" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="reg-confirm" className="block text-xs font-semibold text-[#23352A] mb-1.5">
-                  Xác nhận mật khẩu
-                </label>
-                <div className="relative">
-                  <Lock
-                    className="w-4 h-4 text-[#718071] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                    aria-hidden="true"
-                  />
-                  <input
-                    id="reg-confirm"
-                    type={showConfirmPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    required
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Nhập lại mật khẩu"
-                    className="w-full pl-9 pr-10 py-2.5 text-sm bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowConfirmPassword((v) => !v)}
-                    aria-label={showConfirmPassword ? 'Ẩn mật khẩu xác nhận' : 'Hiện mật khẩu xác nhận'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#718071] hover:text-[#23352A] cursor-pointer"
-                  >
-                    {showConfirmPassword ? (
-                      <EyeOff className="w-4 h-4" aria-hidden="true" />
-                    ) : (
-                      <Eye className="w-4 h-4" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#245A2E] text-[#FAFAEF] text-sm font-semibold hover:bg-[#173D24] disabled:opacity-60 transition-colors min-h-[44px] cursor-pointer"
-              >
-                {loading && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
-                <span>{loading ? 'Đang tạo tài khoản...' : 'Đăng ký & Mở sổ tay'}</span>
-              </button>
-
-              <p className="text-center text-xs sm:text-sm text-[#718071] pt-1">
-                Đã có tài khoản?{' '}
-                <button
-                  type="button"
-                  onClick={() => handleSwitch('login')}
-                  className="font-semibold text-[#245A2E] hover:underline cursor-pointer"
-                >
-                  Đăng nhập ngay
-                </button>
-              </p>
-            </form>
-          )}
+          <div className="p-3.5 rounded-xl bg-[#F1F4EA] border border-[#E7E5D8] text-xs text-[#23352A]/85 flex items-start gap-2.5 leading-relaxed">
+            <ShieldCheck className="w-4 h-4 text-[#245A2E] shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              Tài khoản mới sẽ được tự động khởi tạo sổ tay riêng tư ngay sau khi xác thực Google thành công.
+            </span>
+          </div>
         </div>
       </main>
     </div>

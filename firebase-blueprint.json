@@ -1,0 +1,361 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile and personal notebook settings.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "settings": {
+          "type": "object",
+          "description": "User preferences including displayName, timezone, subjects, preferredDepth, thinkingLevel, preferredModel, reminderTime, remindersEnabled, browserNotifications, dismissedCrossInsights."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "email", "fullName", "settings", "createdAt", "updatedAt"]
+    },
+    "ErrorRecord": {
+      "title": "ErrorRecord",
+      "description": "A personal error notebook entry with diagnosis, analysis metadata, FSRS card, and review logs.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "promptText": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "ocrText": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "learnerAttemptText": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "teacherCorrectionText": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "learnerReflection": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 30 short topic tags."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "learning", "due", "mastered"]
+        },
+        "errorCategory": {
+          "type": "string",
+          "enum": [
+            "conceptual",
+            "missing_prerequisite",
+            "misread_condition",
+            "calculation_slip",
+            "strategy_choice",
+            "other"
+          ]
+        },
+        "rootCause": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "firstIncorrectStepSummary": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "reoccurrenceCount": {
+          "type": "integer"
+        },
+        "hasReadExplanation": {
+          "type": "boolean"
+        },
+        "attachments": {
+          "type": "array",
+          "description": "Up to 20 compact attachment metadata items referencing AttachmentDoc IDs."
+        },
+        "analysis": {
+          "type": "object",
+          "description": "Structured Gemini AI analysis object or null."
+        },
+        "exerciseAttempts": {
+          "type": "array",
+          "description": "Up to 100 practice attempt records."
+        },
+        "understandingResponses": {
+          "type": "array",
+          "description": "Up to 50 understanding check responses."
+        },
+        "reviewCard": {
+          "type": "object",
+          "description": "FSRS review card metadata."
+        },
+        "reviewLogs": {
+          "type": "array",
+          "description": "Up to 200 FSRS review log entries."
+        },
+        "confirmedHypotheses": {
+          "type": "array",
+          "description": "Up to 30 confirmed misconception hypotheses."
+        },
+        "archived": {
+          "type": "boolean"
+        },
+        "originalAttemptDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "subject",
+        "topic",
+        "promptText",
+        "ocrText",
+        "learnerAttemptText",
+        "teacherCorrectionText",
+        "learnerReflection",
+        "tags",
+        "status",
+        "errorCategory",
+        "rootCause",
+        "firstIncorrectStepSummary",
+        "reoccurrenceCount",
+        "hasReadExplanation",
+        "attachments",
+        "exerciseAttempts",
+        "understandingResponses",
+        "reviewCard",
+        "reviewLogs",
+        "confirmedHypotheses",
+        "archived",
+        "originalAttemptDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AttachmentDoc": {
+      "title": "AttachmentDoc",
+      "description": "Compressed image attachment stored separately from error record documents to keep records compact.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recordId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["question", "attempt", "correction", "review_attempt"]
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 64
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "sizeBytes": {
+          "type": "integer"
+        },
+        "dataUrl": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 750000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "recordId",
+        "kind",
+        "mimeType",
+        "fileName",
+        "sizeBytes",
+        "dataUrl",
+        "createdAt"
+      ]
+    },
+    "MethodLibraryItem": {
+      "title": "MethodLibraryItem",
+      "description": "Reusable problem-solving method in the learner's Thinking Lab library.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "recognitionSignals": {
+          "type": "array"
+        },
+        "coreIdea": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "conditions": {
+          "type": "array"
+        },
+        "limitations": {
+          "type": "array"
+        },
+        "commonTraps": {
+          "type": "array"
+        },
+        "steps": {
+          "type": "array"
+        },
+        "linkedErrorIds": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "subject",
+        "topic",
+        "recognitionSignals",
+        "coreIdea",
+        "conditions",
+        "limitations",
+        "commonTraps",
+        "steps",
+        "linkedErrorIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private profile and settings document for each authenticated user."
+    },
+    "/users/{userId}/errorRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/ErrorRecord" },
+      "description": "Private error notebook records owned by userId."
+    },
+    "/users/{userId}/attachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/AttachmentDoc" },
+      "description": "Compressed image attachments referenced by error records or exercise attempts."
+    },
+    "/users/{userId}/methods/{methodId}": {
+      "schema": { "$ref": "#/entities/MethodLibraryItem" },
+      "description": "Personal Thinking Lab solving methods owned by userId."
+    }
+  }
+}

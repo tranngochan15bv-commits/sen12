@@ -1,9 +1,4 @@
-import type {
-  AuthUser,
-  ErrorRecord,
-  MethodLibraryItem,
-  UserSettings,
-} from '../types/sen';
+import { auth } from './firebase';
 
 export class ApiError extends Error {
   status: number;
@@ -34,14 +29,28 @@ export async function apiRequest<T>(
     mergedHeaders.set('Content-Type', 'application/json');
   }
 
+  const currentUser = auth.currentUser;
+  if (currentUser && !mergedHeaders.has('Authorization')) {
+    try {
+      const idToken = await currentUser.getIdToken();
+      if (idToken) {
+        mergedHeaders.set('Authorization', `Bearer ${idToken}`);
+      }
+    } catch {
+      // Fall through; server will respond with 401 if token could not be minted
+    }
+  }
+
   let res: Response;
   try {
     res = await fetch(url, {
       ...rest,
-      credentials: 'include',
       headers: mergedHeaders,
     });
-  } catch {
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') {
+      throw new ApiError('Yêu cầu đã được hủy.', 499, 'ABORT_ERR');
+    }
     throw new ApiError(
       'Không thể kết nối tới máy chủ. Vui lòng kiểm tra đường truyền mạng và thử lại.',
       0,
@@ -65,127 +74,4 @@ export async function apiRequest<T>(
   }
 
   return data as T;
-}
-
-export interface AuthSessionResponse {
-  user: AuthUser;
-  settings: UserSettings;
-}
-
-export interface NotebookPayload {
-  records: ErrorRecord[];
-  methods: MethodLibraryItem[];
-  settings: UserSettings;
-}
-
-export function registerAccount(payload: {
-  fullName: string;
-  email: string;
-  password: string;
-  confirmPassword: string;
-  rememberMe?: boolean;
-}): Promise<AuthSessionResponse> {
-  return apiRequest<AuthSessionResponse>('/api/auth/register', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-    skipUnauthorizedCallback: true,
-  });
-}
-
-export function loginAccount(payload: {
-  email: string;
-  password: string;
-  rememberMe: boolean;
-}): Promise<AuthSessionResponse> {
-  return apiRequest<AuthSessionResponse>('/api/auth/login', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-    skipUnauthorizedCallback: true,
-  });
-}
-
-export function logoutAccount(): Promise<{ ok: boolean }> {
-  return apiRequest<{ ok: boolean }>('/api/auth/logout', {
-    method: 'POST',
-    skipUnauthorizedCallback: true,
-  });
-}
-
-export function fetchCurrentUser(): Promise<AuthSessionResponse> {
-  return apiRequest<AuthSessionResponse>('/api/auth/me', {
-    skipUnauthorizedCallback: true,
-  });
-}
-
-export function updateUserProfile(payload: {
-  fullName: string;
-  settings: UserSettings;
-}): Promise<AuthSessionResponse> {
-  return apiRequest<AuthSessionResponse>('/api/auth/profile', {
-    method: 'PATCH',
-    body: JSON.stringify(payload),
-  });
-}
-
-export function fetchNotebook(): Promise<NotebookPayload> {
-  return apiRequest<NotebookPayload>('/api/notebook');
-}
-
-export function createRecordApi(record: ErrorRecord): Promise<{ record: ErrorRecord }> {
-  return apiRequest<{ record: ErrorRecord }>('/api/notebook/records', {
-    method: 'POST',
-    body: JSON.stringify(record),
-  });
-}
-
-export function updateRecordApi(record: ErrorRecord): Promise<{ record: ErrorRecord }> {
-  return apiRequest<{ record: ErrorRecord }>(
-    `/api/notebook/records/${encodeURIComponent(record.id)}`,
-    {
-      method: 'PUT',
-      body: JSON.stringify(record),
-    }
-  );
-}
-
-export function deleteRecordApi(id: string): Promise<{ ok: boolean }> {
-  return apiRequest<{ ok: boolean }>(
-    `/api/notebook/records/${encodeURIComponent(id)}`,
-    {
-      method: 'DELETE',
-    }
-  );
-}
-
-export function saveMethodApi(method: MethodLibraryItem): Promise<{ method: MethodLibraryItem }> {
-  return apiRequest<{ method: MethodLibraryItem }>('/api/notebook/methods', {
-    method: 'POST',
-    body: JSON.stringify(method),
-  });
-}
-
-export function updateSettingsApi(settings: UserSettings): Promise<AuthSessionResponse> {
-  return apiRequest<AuthSessionResponse>('/api/notebook/settings', {
-    method: 'PUT',
-    body: JSON.stringify(settings),
-  });
-}
-
-export function importNotebookApi(payload: NotebookPayload): Promise<NotebookPayload> {
-  return apiRequest<NotebookPayload>('/api/notebook/import', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
-}
-
-export function seedDemoNotebookApi(): Promise<NotebookPayload> {
-  return apiRequest<NotebookPayload>('/api/notebook/seed-demo', {
-    method: 'POST',
-  });
-}
-
-export function clearAllNotebookApi(): Promise<NotebookPayload> {
-  return apiRequest<NotebookPayload>('/api/notebook/all', {
-    method: 'DELETE',
-  });
 }

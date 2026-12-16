@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Archive, ArchiveRestore, Edit3, Plus, Search, Trash2 } from 'lucide-react';
 import type { ErrorCategory, ErrorRecord, ErrorStatus, SubjectConfig } from '../types/sen';
+import { evaluateRecordStatus } from '../utils/fsrs';
 import {
   ERROR_CATEGORY_LABELS,
   ERROR_STATUS_LABELS,
@@ -92,9 +93,9 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#E7E5D8]">
-        <div>
+        <div className="min-w-0">
           <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#173D24]">
             Sổ tay lỗi sai
           </h1>
@@ -115,10 +116,10 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
       {/* Filter & Search Bar */}
       <section
         aria-label="Bộ lọc sổ tay"
-        className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-4 sm:p-5 space-y-4"
+        className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-4 sm:p-5 space-y-4 min-w-0"
       >
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-5 relative">
+          <div className="md:col-span-5 relative min-w-0">
             <label htmlFor="notebook-search" className="sr-only">
               Tìm theo tiêu đề, công thức, chủ đề hoặc nguyên nhân
             </label>
@@ -132,11 +133,11 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
               value={filters.query}
               onChange={(e) => setFilters((f) => ({ ...f, query: e.target.value }))}
               placeholder="Tìm tiêu đề, công thức, từ khóa, nguyên nhân..."
-              className="w-full pl-9 pr-3 py-2 text-sm bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
+              className="w-full min-w-0 pl-9 pr-3 py-2 text-sm bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
             />
           </div>
 
-          <div className="md:col-span-2">
+          <div className="md:col-span-2 min-w-0">
             <label htmlFor="filter-subject" className="sr-only">
               Lọc theo môn học
             </label>
@@ -146,7 +147,7 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
               onChange={(e) =>
                 setFilters((f) => ({ ...f, subject: e.target.value, topic: 'all' }))
               }
-              className="w-full px-3 py-2 text-sm bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
+              className="w-full min-w-0 px-3 py-2 text-sm bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
             >
               <option value="all">Tất cả môn học</option>
               {subjects.map((s) => (
@@ -157,7 +158,7 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
             </select>
           </div>
 
-          <div className="md:col-span-2">
+          <div className="md:col-span-2 min-w-0">
             <label htmlFor="filter-topic" className="sr-only">
               Lọc theo chủ đề
             </label>
@@ -165,7 +166,7 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
               id="filter-topic"
               value={filters.topic}
               onChange={(e) => setFilters((f) => ({ ...f, topic: e.target.value }))}
-              className="w-full px-3 py-2 text-sm bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
+              className="w-full min-w-0 px-3 py-2 text-sm bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
             >
               <option value="all">Tất cả chủ đề</option>
               {availableTopics.map((t) => (
@@ -176,7 +177,7 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
             </select>
           </div>
 
-          <div className="md:col-span-3">
+          <div className="md:col-span-3 min-w-0">
             <label htmlFor="sort-records" className="sr-only">
               Sắp xếp
             </label>
@@ -189,7 +190,7 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
                   sortBy: e.target.value as NotebookFilters['sortBy'],
                 }))
               }
-              className="w-full px-3 py-2 text-sm bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
+              className="w-full min-w-0 px-3 py-2 text-sm bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
             >
               <option value="newest">Sắp xếp: Mới nhất</option>
               <option value="oldest">Sắp xếp: Cũ nhất</option>
@@ -199,8 +200,8 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E7E5D8]">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 pt-2 border-t border-[#E7E5D8] min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
             <select
               aria-label="Lọc theo nhóm lỗi"
               value={filters.category}
@@ -210,7 +211,7 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
                   category: e.target.value as ErrorCategory | 'all',
                 }))
               }
-              className="px-3 py-1.5 text-xs bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
+              className="max-w-full min-w-0 px-3 py-1.5 text-xs bg-[#F7F6ED] border border-[#E7E5D8] rounded-lg focus:outline-none focus:border-[#245A2E]"
             >
               <option value="all">Mọi nhóm nguyên nhân</option>
               {(Object.keys(ERROR_CATEGORY_LABELS) as ErrorCategory[]).map((cat) => (
@@ -220,7 +221,7 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
               ))}
             </select>
 
-            <div className="flex items-center gap-1 p-1 bg-[#F1F4EA] rounded-lg">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F1F4EA] rounded-lg max-w-full">
               {(['all', 'new', 'learning', 'due', 'mastered'] as const).map((st) => (
                 <button
                   key={st}
@@ -278,110 +279,113 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
         </div>
       ) : (
         <div className="space-y-3" data-testid="notebook-record-list">
-          {filteredRecords.map((rec) => (
-            <article
-              key={rec.id}
-              className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-5 hover:border-[#3F7334]/50 transition-colors"
-            >
-              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#718071] mb-1.5">
-                    <span className="font-medium text-[#3F7334]">{rec.subject}</span>
-                    {rec.topic && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>{rec.topic}</span>
-                      </>
-                    )}
-                    <span aria-hidden="true">·</span>
-                    <span>{ERROR_CATEGORY_LABELS[rec.errorCategory]}</span>
-                    <span aria-hidden="true">·</span>
-                    <StatusIndicator status={rec.status} />
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => onOpenRecord(rec.id)}
-                    className="text-left font-display text-lg font-semibold text-[#173D24] hover:text-[#245A2E] cursor-pointer block"
-                  >
-                    {rec.title}
-                  </button>
-
-                  {rec.promptText && (
-                    <div className="mt-2 text-sm text-[#23352A]/85 line-clamp-2">
-                      <MathText text={rec.promptText} />
-                    </div>
-                  )}
-
-                  <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#718071] tabular-nums">
-                    <span>
-                      Ôn tiếp theo:{' '}
-                      <strong className="font-medium text-[#23352A]">
-                        {new Date(rec.reviewCard.dueAt).toLocaleDateString('vi-VN')}
-                      </strong>
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span>Lặp lại: {rec.reoccurrenceCount} lần</span>
-                    {rec.analysis && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>Đã phân tích bằng Gemini AI</span>
-                      </>
-                    )}
-                    {rec.archived && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-[#B98532] font-medium">Đã lưu trữ</span>
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex sm:flex-col items-center sm:items-end gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onOpenRecord(rec.id)}
-                    className="px-3.5 py-2 rounded-lg bg-[#F1F4EA] border border-[#E7E5D8] text-xs font-semibold text-[#173D24] hover:bg-[#E9EDDF] whitespace-nowrap cursor-pointer"
-                  >
-                    Mở bài học
-                  </button>
-
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => startEdit(rec)}
-                      aria-label={`Sửa thông tin "${rec.title}"`}
-                      className="p-2 rounded-lg text-[#718071] hover:text-[#23352A] hover:bg-[#F1F4EA] cursor-pointer"
-                    >
-                      <Edit3 className="w-4 h-4" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onToggleArchive(rec.id)}
-                      aria-label={
-                        rec.archived ? `Khôi phục "${rec.title}"` : `Lưu trữ "${rec.title}"`
-                      }
-                      className="p-2 rounded-lg text-[#718071] hover:text-[#23352A] hover:bg-[#F1F4EA] cursor-pointer"
-                    >
-                      {rec.archived ? (
-                        <ArchiveRestore className="w-4 h-4" aria-hidden="true" />
-                      ) : (
-                        <Archive className="w-4 h-4" aria-hidden="true" />
+          {filteredRecords.map((rec) => {
+            const effectiveStatus = evaluateRecordStatus(rec);
+            return (
+              <article
+                key={rec.id}
+                className="bg-[#FAFAEF] border border-[#E7E5D8] rounded-xl p-4 sm:p-5 hover:border-[#3F7334]/50 transition-colors min-w-0"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 min-w-0">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#718071] mb-1.5">
+                      <span className="font-medium text-[#3F7334]">{rec.subject}</span>
+                      {rec.topic && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{rec.topic}</span>
+                        </>
                       )}
-                    </button>
+                      <span aria-hidden="true">·</span>
+                      <span>{ERROR_CATEGORY_LABELS[rec.errorCategory]}</span>
+                      <span aria-hidden="true">·</span>
+                      <StatusIndicator status={effectiveStatus} />
+                    </div>
+
                     <button
                       type="button"
-                      onClick={() => setConfirmDeleteId(rec.id)}
-                      aria-label={`Xóa "${rec.title}"`}
-                      className="p-2 rounded-lg text-[#718071] hover:text-[#B84B43] hover:bg-[#B84B43]/10 cursor-pointer"
+                      onClick={() => onOpenRecord(rec.id)}
+                      className="text-left font-display text-lg font-semibold text-[#173D24] hover:text-[#245A2E] cursor-pointer block max-w-full break-words"
                     >
-                      <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      <MathText text={rec.title} />
                     </button>
+
+                    {rec.promptText && (
+                      <div className="mt-2 text-sm text-[#23352A]/85 line-clamp-2 break-words">
+                        <MathText text={rec.promptText} />
+                      </div>
+                    )}
+
+                    <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#718071] tabular-nums">
+                      <span>
+                        Ôn tiếp theo:{' '}
+                        <strong className="font-medium text-[#23352A]">
+                          {new Date(rec.reviewCard.dueAt).toLocaleDateString('vi-VN')}
+                        </strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>Lặp lại: {rec.reoccurrenceCount} lần</span>
+                      {rec.analysis && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>Đã phân tích bằng Gemini AI</span>
+                        </>
+                      )}
+                      {rec.archived && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#B98532] font-medium">Đã lưu trữ</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-start gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onOpenRecord(rec.id)}
+                      className="px-3.5 py-2 rounded-lg bg-[#F1F4EA] border border-[#E7E5D8] text-xs font-semibold text-[#173D24] hover:bg-[#E9EDDF] whitespace-nowrap cursor-pointer"
+                    >
+                      Mở bài học
+                    </button>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => startEdit(rec)}
+                        aria-label={`Sửa thông tin "${rec.title}"`}
+                        className="p-2 rounded-lg text-[#718071] hover:text-[#23352A] hover:bg-[#F1F4EA] cursor-pointer"
+                      >
+                        <Edit3 className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onToggleArchive(rec.id)}
+                        aria-label={
+                          rec.archived ? `Khôi phục "${rec.title}"` : `Lưu trữ "${rec.title}"`
+                        }
+                        className="p-2 rounded-lg text-[#718071] hover:text-[#23352A] hover:bg-[#F1F4EA] cursor-pointer"
+                      >
+                        {rec.archived ? (
+                          <ArchiveRestore className="w-4 h-4" aria-hidden="true" />
+                        ) : (
+                          <Archive className="w-4 h-4" aria-hidden="true" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(rec.id)}
+                        aria-label={`Xóa "${rec.title}"`}
+                        className="p-2 rounded-lg text-[#718071] hover:text-[#B84B43] hover:bg-[#B84B43]/10 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            </article>
-          ))}
+              </article>
+            );
+          })}
         </div>
       )}
 

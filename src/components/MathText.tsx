@@ -63,7 +63,7 @@ export const MathText: React.FC<MathTextProps> = ({ text, className = '' }) => {
   }
 
   return (
-    <span className={className}>
+    <span className={`break-words ${className}`.trim()}>
       {segments.map((seg, idx) => {
         if (seg.type === 'text') {
           return <React.Fragment key={idx}>{seg.content}</React.Fragment>;
@@ -73,7 +73,7 @@ export const MathText: React.FC<MathTextProps> = ({ text, className = '' }) => {
           return (
             <span
               key={idx}
-              className="block my-2 overflow-x-auto"
+              className="block my-2 max-w-full overflow-x-auto"
               dangerouslySetInnerHTML={{ __html: html }}
             />
           );
@@ -81,7 +81,7 @@ export const MathText: React.FC<MathTextProps> = ({ text, className = '' }) => {
         return (
           <span
             key={idx}
-            className="inline mx-0.5"
+            className="inline mx-0.5 max-w-full"
             dangerouslySetInnerHTML={{ __html: html }}
           />
         );

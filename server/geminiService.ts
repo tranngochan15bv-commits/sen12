@@ -75,12 +75,36 @@ function buildMultimodalInput(
 }
 
 export async function withTimeout<T>(
-  promise: Promise<T>,
+  promiseOrFn: Promise<T> | ((signal: AbortSignal) => Promise<T>),
   timeoutMs: number,
-  label = 'Gemini AI'
+  label = 'Gemini AI',
+  parentSignal?: AbortSignal
 ): Promise<T> {
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const onParentAbort = () => {
+    const abortErr = new Error('Yêu cầu Gemini AI đã bị hủy.') as Error & {
+      status?: number;
+      code?: string;
+    };
+    abortErr.status = 499;
+    abortErr.code = 'ABORT_ERR';
+    controller.abort(abortErr);
+  };
+
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      onParentAbort();
+      throw controller.signal.reason;
+    }
+    parentSignal.addEventListener('abort', onParentAbort, { once: true });
+  }
+
   try {
+    const promise =
+      typeof promiseOrFn === 'function' ? promiseOrFn(controller.signal) : promiseOrFn;
+
     return await Promise.race([
       promise,
       new Promise<T>((_resolve, reject) => {
@@ -91,12 +115,16 @@ export async function withTimeout<T>(
           };
           err.status = 504;
           err.code = 'REQUEST_TIMEOUT';
+          controller.abort(err);
           reject(err);
         }, timeoutMs);
       }),
     ]);
   } finally {
     if (timer) clearTimeout(timer);
+    if (parentSignal) {
+      parentSignal.removeEventListener('abort', onParentAbort);
+    }
   }
 }
 
@@ -117,21 +145,36 @@ function isTransientOverload(err: unknown): boolean {
 export async function runWithModelFallback<T>(params: {
   preferredModel?: GeminiModelId;
   timeoutMs?: number;
-  runner: (model: GeminiModelId) => Promise<T>;
+  depth?: 'quick' | 'detailed' | 'deep';
+  signal?: AbortSignal;
+  runner: (model: GeminiModelId, signal: AbortSignal) => Promise<T>;
 }): Promise<{ data: T; usedModel: GeminiModelId; latencyMs: number }> {
   const start = Date.now();
   const primary = resolveModel(params.preferredModel);
-  const timeoutMs = params.timeoutMs ?? (primary === DEEP_REASONING_MODEL ? 14000 : 25000);
+  const isDeep = params.depth === 'deep';
+  const primaryTimeoutMs =
+    params.timeoutMs ??
+    (primary === DEEP_REASONING_MODEL ? (isDeep ? 45000 : 32000) : isDeep ? 55000 : 40000);
+  const fallbackTimeoutMs = params.timeoutMs ?? (isDeep ? 50000 : 40000);
 
   try {
-    const data = await withTimeout(params.runner(primary), timeoutMs, primary);
+    const data = await withTimeout(
+      (signal) => params.runner(primary, signal),
+      primaryTimeoutMs,
+      primary,
+      params.signal
+    );
     return { data, usedModel: primary, latencyMs: Date.now() - start };
   } catch (err) {
+    if (params.signal?.aborted) {
+      throw err;
+    }
     if (primary !== PRIMARY_FREE_MODEL && isTransientOverload(err)) {
       const data = await withTimeout(
-        params.runner(PRIMARY_FREE_MODEL),
-        25000,
-        PRIMARY_FREE_MODEL
+        (signal) => params.runner(PRIMARY_FREE_MODEL, signal),
+        fallbackTimeoutMs,
+        PRIMARY_FREE_MODEL,
+        params.signal
       );
       return { data, usedModel: PRIMARY_FREE_MODEL, latencyMs: Date.now() - start };
     }
@@ -293,7 +336,7 @@ export async function suggestMetadataWithGemini(
     images?: ImageInput[];
     preferredModel?: GeminiModelId;
   },
-  options?: { apiKeyOverride?: string; client?: GoogleGenAI }
+  options?: { apiKeyOverride?: string; client?: GoogleGenAI; signal?: AbortSignal }
 ): Promise<{ result: Record<string, unknown>; meta: GeminiExecutionMeta }> {
   const ai = options?.client ?? getGeminiClient(options?.apiKeyOverride);
   const inputPrompt = `Hãy đọc đề bài và ảnh (nếu có) bên dưới để:
@@ -309,37 +352,41 @@ ${payload.learnerAttemptText || '(Chưa nhập chữ, hãy đọc từ ảnh bà
 
   const { data: interaction, usedModel, latencyMs } = await runWithModelFallback({
     preferredModel: payload.preferredModel,
-    runner: (model) =>
-      ai.interactions.create({
-        model,
-        input: buildMultimodalInput(inputPrompt, payload.images),
-        system_instruction: TUTOR_SYSTEM_INSTRUCTION,
-        generation_config: { thinking_level: 'low' },
-        store: false,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              title: { type: 'string' },
-              subject: { type: 'string' },
-              topic: { type: 'string' },
-              extractedPromptText: { type: 'string' },
-              extractedAttemptText: { type: 'string' },
-              ocrConfidenceNote: { type: 'string' },
+    signal: options?.signal,
+    runner: (model, signal) =>
+      ai.interactions.create(
+        {
+          model,
+          input: buildMultimodalInput(inputPrompt, payload.images),
+          system_instruction: TUTOR_SYSTEM_INSTRUCTION,
+          generation_config: { thinking_level: 'low' },
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' },
+                subject: { type: 'string' },
+                topic: { type: 'string' },
+                extractedPromptText: { type: 'string' },
+                extractedAttemptText: { type: 'string' },
+                ocrConfidenceNote: { type: 'string' },
+              },
+              required: [
+                'title',
+                'subject',
+                'topic',
+                'extractedPromptText',
+                'extractedAttemptText',
+                'ocrConfidenceNote',
+              ],
             },
-            required: [
-              'title',
-              'subject',
-              'topic',
-              'extractedPromptText',
-              'extractedAttemptText',
-              'ocrConfidenceNote',
-            ],
           },
         },
-      }),
+        { fetch_options: { signal } }
+      ),
   });
 
   const text = interaction.output_text?.trim();
@@ -367,7 +414,7 @@ export async function analyzeMistakeWithGemini(
     preferredModel?: GeminiModelId;
     images?: ImageInput[];
   },
-  options?: { apiKeyOverride?: string; client?: GoogleGenAI }
+  options?: { apiKeyOverride?: string; client?: GoogleGenAI; signal?: AbortSignal }
 ): Promise<{ result: Record<string, unknown>; meta: GeminiExecutionMeta }> {
   const ai = options?.client ?? getGeminiClient(options?.apiKeyOverride);
 
@@ -400,14 +447,17 @@ Yêu cầu bắt buộc:
 
   const { data: interaction, usedModel, latencyMs } = await runWithModelFallback({
     preferredModel: payload.preferredModel,
-    runner: (model) =>
-      ai.interactions.create({
-        model,
-        input: buildMultimodalInput(prompt, payload.images),
-        system_instruction: TUTOR_SYSTEM_INSTRUCTION,
-        generation_config: { thinking_level: payload.thinkingLevel || 'medium' },
-        store: false,
-        response_format: {
+    depth: payload.depth,
+    signal: options?.signal,
+    runner: (model, signal) =>
+      ai.interactions.create(
+        {
+          model,
+          input: buildMultimodalInput(prompt, payload.images),
+          system_instruction: TUTOR_SYSTEM_INSTRUCTION,
+          generation_config: { thinking_level: payload.thinkingLevel || 'medium' },
+          store: false,
+          response_format: {
           type: 'text',
           mime_type: 'application/json',
           schema: {
@@ -621,7 +671,9 @@ Yêu cầu bắt buộc:
             ],
           },
         },
-      }),
+        },
+        { fetch_options: { signal } }
+      ),
   });
 
   const text = interaction.output_text?.trim();
@@ -651,7 +703,7 @@ export async function markAttemptWithGemini(
     images?: ImageInput[];
     preferredModel?: GeminiModelId;
   },
-  options?: { apiKeyOverride?: string; client?: GoogleGenAI }
+  options?: { apiKeyOverride?: string; client?: GoogleGenAI; signal?: AbortSignal }
 ): Promise<{ result: Record<string, unknown>; meta: GeminiExecutionMeta }> {
   const ai = options?.client ?? getGeminiClient(options?.apiKeyOverride);
 
@@ -670,14 +722,16 @@ ${payload.submittedText || '(Xem trong ảnh đính kèm)'}`;
 
   const { data: interaction, usedModel, latencyMs } = await runWithModelFallback({
     preferredModel: payload.preferredModel,
-    runner: (model) =>
-      ai.interactions.create({
-        model,
-        input: buildMultimodalInput(prompt, payload.images),
-        system_instruction: TUTOR_SYSTEM_INSTRUCTION,
-        generation_config: { thinking_level: 'medium' },
-        store: false,
-        response_format: {
+    signal: options?.signal,
+    runner: (model, signal) =>
+      ai.interactions.create(
+        {
+          model,
+          input: buildMultimodalInput(prompt, payload.images),
+          system_instruction: TUTOR_SYSTEM_INSTRUCTION,
+          generation_config: { thinking_level: 'medium' },
+          store: false,
+          response_format: {
           type: 'text',
           mime_type: 'application/json',
           schema: {
@@ -724,7 +778,9 @@ ${payload.submittedText || '(Xem trong ảnh đính kèm)'}`;
             ],
           },
         },
-      }),
+        },
+        { fetch_options: { signal } }
+      ),
   });
 
   const text = interaction.output_text?.trim();
@@ -744,7 +800,7 @@ export async function checkUnderstandingWithGemini(
     userAnswer: string;
     preferredModel?: GeminiModelId;
   },
-  options?: { apiKeyOverride?: string; client?: GoogleGenAI }
+  options?: { apiKeyOverride?: string; client?: GoogleGenAI; signal?: AbortSignal }
 ): Promise<{ result: { isClear: boolean; feedback: string }; meta: GeminiExecutionMeta }> {
   const ai = options?.client ?? getGeminiClient(options?.apiKeyOverride);
   const prompt = `Đánh giá câu trả lời ngắn của học sinh cho câu hỏi kiểm tra hiểu bản chất:
@@ -756,26 +812,30 @@ Hãy nhận xét ngắn gọn, khích lệ, chỉ ra phần học sinh đã nắ
 
   const { data: interaction, usedModel, latencyMs } = await runWithModelFallback({
     preferredModel: payload.preferredModel,
-    runner: (model) =>
-      ai.interactions.create({
-        model,
-        input: prompt,
-        system_instruction: TUTOR_SYSTEM_INSTRUCTION,
-        generation_config: { thinking_level: 'low' },
-        store: false,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              isClear: { type: 'boolean' },
-              feedback: { type: 'string' },
+    signal: options?.signal,
+    runner: (model, signal) =>
+      ai.interactions.create(
+        {
+          model,
+          input: prompt,
+          system_instruction: TUTOR_SYSTEM_INSTRUCTION,
+          generation_config: { thinking_level: 'low' },
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                isClear: { type: 'boolean' },
+                feedback: { type: 'string' },
+              },
+              required: ['isClear', 'feedback'],
             },
-            required: ['isClear', 'feedback'],
           },
         },
-      }),
+        { fetch_options: { signal } }
+      ),
   });
 
   const text = interaction.output_text?.trim();

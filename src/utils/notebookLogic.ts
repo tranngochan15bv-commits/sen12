@@ -2,9 +2,16 @@ import type {
   ErrorCategory,
   ErrorRecord,
   ErrorStatus,
-  UserSettings,
 } from '../types/sen.ts';
-import { getReviewBucket } from './fsrs.ts';
+import { evaluateRecordStatus, getReviewBucket } from './fsrs.ts';
+import { validateStrictBackupPayload } from './validation.ts';
+
+export function getLocalDateString(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
 
 export interface NotebookFilters {
   query: string;
@@ -18,16 +25,18 @@ export interface NotebookFilters {
 
 export function filterAndSortRecords(
   records: ErrorRecord[],
-  filters: NotebookFilters
+  filters: NotebookFilters,
+  now: Date = new Date()
 ): ErrorRecord[] {
   const q = filters.query.trim().toLowerCase();
 
   const filtered = records.filter((rec) => {
+    const effectiveStatus = evaluateRecordStatus(rec, now);
     if (!filters.includeArchived && rec.archived) return false;
     if (filters.subject !== 'all' && rec.subject !== filters.subject) return false;
     if (filters.topic !== 'all' && rec.topic !== filters.topic) return false;
     if (filters.category !== 'all' && rec.errorCategory !== filters.category) return false;
-    if (filters.status !== 'all' && rec.status !== filters.status) return false;
+    if (filters.status !== 'all' && effectiveStatus !== filters.status) return false;
 
     if (!q) return true;
 
@@ -122,17 +131,18 @@ export function computeProgressMetrics(
 
   for (const rec of active) {
     const bucket = getReviewBucket(rec.reviewCard, now);
+    const effectiveStatus = evaluateRecordStatus(rec, now);
     if (bucket === 'due_today') dueTodayCount += 1;
     if (bucket === 'overdue') overdueCount += 1;
 
-    if (rec.status === 'mastered') {
+    if (effectiveStatus === 'mastered') {
       masteredCount += 1;
       demonstratedMasteryCount += 1;
-    } else if (rec.status === 'learning' || rec.status === 'due') {
+    } else if (effectiveStatus === 'learning' || effectiveStatus === 'due') {
       learningCount += 1;
     }
 
-    if (rec.hasReadExplanation && rec.status !== 'mastered') {
+    if (rec.hasReadExplanation && effectiveStatus !== 'mastered') {
       readOnlyCount += 1;
     }
 
@@ -150,7 +160,7 @@ export function computeProgressMetrics(
       dueOrOverdue: 0,
     };
     subjEntry.total += 1;
-    if (rec.status === 'mastered') subjEntry.mastered += 1;
+    if (effectiveStatus === 'mastered') subjEntry.mastered += 1;
     if (bucket === 'due_today' || bucket === 'overdue') subjEntry.dueOrOverdue += 1;
     subjectMap.set(rec.subject, subjEntry);
 
@@ -282,19 +292,6 @@ export function validateBackupPayload(data: unknown): {
   valid: boolean;
   error?: string;
 } {
-  if (!data || typeof data !== 'object') {
-    return { valid: false, error: 'Tệp sao lưu không đúng định dạng JSON.' };
-  }
-  const obj = data as Record<string, unknown>;
-  if (!Array.isArray(obj.records) || !Array.isArray(obj.methods) || !obj.settings) {
-    return {
-      valid: false,
-      error: 'Tệp sao lưu thiếu cấu trúc records, methods hoặc settings của SEN.',
-    };
-  }
-  const settings = obj.settings as Partial<UserSettings>;
-  if (typeof settings.displayName !== 'string') {
-    return { valid: false, error: 'Thông tin cấu hình người dùng không hợp lệ.' };
-  }
-  return { valid: true };
+  const res = validateStrictBackupPayload(data);
+  return res.valid ? { valid: true } : { valid: false, error: res.error };
 }
