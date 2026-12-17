@@ -87,3 +87,31 @@ export interface TrueFalseStatement {
 // AnalysisKnowledge.overview[] và formulas[]: thêm forPart: string  // '' = dùng chung cả bài
 // GeminiExecutionMeta: thêm cached?: boolean
 ```
+
+---
+
+# Bổ sung v1.4
+
+```ts
+export type CrossOutcome =
+  | 'both_correct' | 'answer_correct_solution_wrong' | 'answer_wrong_solution_correct'
+  | 'both_wrong' | 'answer_correct_solution_not_shown' | 'answer_wrong_solution_not_shown'
+  | 'insufficient' | 'no_answer';
+
+export interface CrossCheck {
+  part: string;
+  studentAnswer: string;                // chép từ bài làm, không bị ghi đè
+  verifiedAnswer: string;               // AI tự xác minh
+  answerVerdict: 'correct' | 'incorrect' | 'no_answer' | 'insufficient';
+  solutionVerdict: 'correct' | 'incorrect' | 'not_shown' | 'insufficient';
+  correctSteps: string[];
+  incorrectSteps: string[];
+  recheckNote: string;
+  outcome: CrossOutcome;                // server tính
+  needsRecheck: boolean;                // true khi đáp án sai nhưng lời giải đúng
+}
+// analysis: thêm  crossChecks?: CrossCheck[];
+
+// Kiểm tra hiểu bài: kiểu UnderstandingCheckResult export từ UnderstandingCheckCard.tsx
+// (server trả thêm isClear, feedback để tương thích giao diện cũ)
+```
