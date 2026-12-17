@@ -154,8 +154,8 @@ export async function runWithModelFallback<T>(params: {
   const isDeep = params.depth === 'deep';
   const primaryTimeoutMs =
     params.timeoutMs ??
-    (primary === DEEP_REASONING_MODEL ? (isDeep ? 45000 : 32000) : isDeep ? 55000 : 40000);
-  const fallbackTimeoutMs = params.timeoutMs ?? (isDeep ? 50000 : 40000);
+    (isDeep ? 120000 : 90000);
+  const fallbackTimeoutMs = params.timeoutMs ?? (isDeep ? 120000 : 90000);
 
   try {
     const data = await withTimeout(
@@ -340,7 +340,7 @@ export async function suggestMetadataWithGemini(
 ): Promise<{ result: Record<string, unknown>; meta: GeminiExecutionMeta }> {
   const ai = options?.client ?? getGeminiClient(options?.apiKeyOverride);
   const inputPrompt = `Hãy đọc đề bài và ảnh (nếu có) bên dưới để:
-1) Trích xuất lại nội dung đề bài rõ ràng bằng tiếng Việt + LaTeX (nếu đề bài đang để trống hoặc có ảnh).
+1) Trích xuất lại nội dung đề bài rõ ràng bằng tiếng Việt + LaTeX (nếu đề bài đang để trống hoặc có ảnh). Chép ĐẦY ĐỦ mọi câu, mọi ý (a, b, c, 1, 2, 3...) và mọi dữ kiện, giữ nguyên thứ tự; tuyệt đối không tóm tắt hay chỉ lấy ý đầu.
 2) Gợi ý môn học phù hợp nhất từ danh sách: ${payload.availableSubjects.join(', ')}.
 3) Gợi ý chủ đề (topic) ngắn gọn và tiêu đề ngắn (title) cho thẻ lỗi sai.
 4) Trích xuất bài làm của học sinh nếu có trong ảnh bài làm.
@@ -439,6 +439,10 @@ Bài làm của học sinh: ${payload.learnerAttemptText}
 Suy nghĩ của học sinh khi làm bài: ${payload.learnerReflection || 'Không ghi chú'}
 
 Yêu cầu bắt buộc:
+- ĐỌC HẾT ĐỀ trước khi làm (cả chữ và ảnh). Ghi vào "questionParts" tất cả các ý đề yêu cầu (a, b, c, 1, 2, 3...), mỗi ý một phần tử. Nếu đề chỉ có một yêu cầu thì ghi một phần tử.
+- "correctSolution.steps" phải giải ĐỦ MỌI Ý trong "questionParts", theo đúng thứ tự, kể cả ý học sinh chưa làm hoặc làm đúng. Đầu trường "expression" ghi rõ ý đang giải (ví dụ "Ý a)"), đánh số "stepNumber" liên tục. Mỗi ý phải đi tới đáp số hoặc kết luận. Ý nào thiếu dữ kiện thì ghi vào "uncertainties", không được lặng lẽ bỏ qua.
+- Phương pháp phải giải ĐÚNG ĐIỀU ĐỀ HỎI, bằng kiến thức trực tiếp nhất và phù hợp lớp học của bài. Không chuyển sang dạng toán khác. Ví dụ: đề yêu cầu tìm trung điểm M của AB thì dùng công thức trung điểm x_M = (x_A + x_B)/2, y_M = (y_A + y_B)/2, KHÔNG trình bày cách viết phương trình đường thẳng.
+- "methods": mỗi phương pháp phải ghi trong "name" là dùng cho ý nào; không đưa phương pháp không dùng được cho ý nào của đề.
 - Xác định "firstIncorrectStep": bước sai sớm nhất trong lập luận của học sinh. Nếu không đủ dữ liệu để kết luận chắc chắn, đặt confidence = "low" hoặc "medium" và giải thích trong uncertainties.
 - "errorDiagnosis.category" chỉ chọn 1 trong: "conceptual", "missing_prerequisite", "misread_condition", "calculation_slip", "strategy_choice", "other".
 - "methods": đưa ra ít nhất phương pháp chuẩn (type = "standard"), và chỉ thêm phương pháp nhanh (type = "fast") hoặc thay thế (type = "alternative") nếu thực sự hợp lệ. Nếu không có mẹo nhanh an toàn, giải thích rõ ở phần limitations của phương pháp chuẩn.
@@ -465,6 +469,7 @@ Yêu cầu bắt buộc:
             properties: {
               schemaVersion: { type: 'string' },
               questionSummary: { type: 'string' },
+              questionParts: { type: 'array', items: { type: 'string' } },
               subject: { type: 'string' },
               topic: { type: 'string' },
               firstIncorrectStep: {
@@ -653,6 +658,7 @@ Yêu cầu bắt buộc:
             required: [
               'schemaVersion',
               'questionSummary',
+              'questionParts',
               'subject',
               'topic',
               'firstIncorrectStep',
