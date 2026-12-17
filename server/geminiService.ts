@@ -445,7 +445,12 @@ Yêu cầu bắt buộc:
 - "methods": mỗi phương pháp phải ghi trong "name" là dùng cho ý nào; không đưa phương pháp không dùng được cho ý nào của đề.
 - Xác định "firstIncorrectStep": bước sai sớm nhất trong lập luận của học sinh. Nếu không đủ dữ liệu để kết luận chắc chắn, đặt confidence = "low" hoặc "medium" và giải thích trong uncertainties.
 - "errorDiagnosis.category" chỉ chọn 1 trong: "conceptual", "missing_prerequisite", "misread_condition", "calculation_slip", "strategy_choice", "other".
-- "methods": đưa ra ít nhất phương pháp chuẩn (type = "standard"), và chỉ thêm phương pháp nhanh (type = "fast") hoặc thay thế (type = "alternative") nếu thực sự hợp lệ. Nếu không có mẹo nhanh an toàn, giải thích rõ ở phần limitations của phương pháp chuẩn.
+- "methods" là phần học sinh dùng để làm nhanh các bài CÙNG DẠNG, không viết chung chung:
+  + Với từng ý, trước hết xác định đúng dạng bài (ví dụ: "tìm trung điểm khi biết tọa độ hai đầu mút").
+  + Đưa phương pháp chuẩn (type = "standard") và phương pháp giải nhanh (type = "fast") cho đúng dạng đó: công thức tính nhanh, quy tắc nhẩm hoặc cách bấm máy tính cầm tay.
+  + "name" ghi rõ dạng bài và ý áp dụng; "recognitionSignals" là dấu hiệu trong đề để nhận ra dạng; "coreIdea" là công thức hoặc quy tắc nhanh; "steps" là các bước ngắn, bước cuối áp dụng ngay vào số liệu của đề này và ra đáp số.
+  + Không đưa lời khuyên chung (đọc kỹ đề, vẽ hình, kiểm tra lại) làm phương pháp. Không đưa phương pháp của dạng khác.
+  + Phương pháp nhanh phải đúng về toán học và ra cùng đáp số với phương pháp chuẩn. Nếu dạng đó không có cách nhanh hơn thì chỉ đưa phương pháp chuẩn, không bịa thêm.
 - "similarExercises": tạo đúng 5 bài tập theo 5 bậc: "foundation", "near_transfer", "variation", "mixed_application", "challenge". Lưu answerKey và rubric tách riêng để giao diện ẩn đi trước khi học sinh nộp bài.
 - "understandingChecks": tạo 3 câu hỏi kiểm tra hiểu bản chất (vì sao bước đó đúng, điều kiện nào cần có, nếu bỏ điều kiện thì sao).`;
 
