@@ -11,10 +11,24 @@ type Segment =
   | { type: 'inline-math'; content: string }
   | { type: 'block-math'; content: string };
 
-function splitMathSegments(input: string): Segment[] {
-  if (!input) return [];
+// Khi AI trả JSON mà chỉ viết một dấu "\", các lệnh như \frac, \times, \neq
+// bị biến thành ký tự điều khiển. Hàm này khôi phục lại lệnh LaTeX ban đầu.
+function repairLatex(input: string): string {
+  return input
+    .replace(/\f(?=rac|orall)/g, '\\f')
+    .replace(/\x08(?=eta|ar|inom|oxed|egin|ullet)/g, '\\b')
+    .replace(/\t(?=imes|heta|ext|riangle|herefore|au\b|an\b|o\b)/g, '\\t')
+    .replace(/\r(?=ightarrow|ight|angle|ho\b)/g, '\\r')
+    .replace(/\x0b(?=ec|arphi|arepsilon)/g, '\\v')
+    .replace(/\n(?=eq\b|otin\b|abla\b)/g, '\\n');
+}
+
+function splitMathSegments(rawInput: string): Segment[] {
+  if (!rawInput) return [];
+  const input = repairLatex(rawInput);
   const segments: Segment[] = [];
-  const regex = /\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g;
+  // Nhận cả $$...$$, \[...\], \(...\) và $...$
+  const regex = /\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$([^$\n]+?)\$/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -25,10 +39,11 @@ function splitMathSegments(input: string): Segment[] {
         content: input.slice(lastIndex, match.index),
       });
     }
-    if (match[1] !== undefined) {
-      segments.push({ type: 'block-math', content: match[1].trim() });
-    } else if (match[2] !== undefined) {
-      segments.push({ type: 'inline-math', content: match[2].trim() });
+    const block = match[1] ?? match[2];
+    if (block !== undefined) {
+      segments.push({ type: 'block-math', content: block.trim() });
+    } else {
+      segments.push({ type: 'inline-math', content: (match[3] ?? match[4]).trim() });
     }
     lastIndex = regex.lastIndex;
   }
