@@ -58,6 +58,71 @@ function splitMathSegments(rawInput: string): Segment[] {
   return segments;
 }
 
+// Tìm công thức AI viết thiếu dấu $ (ví dụ: x^2, \frac{1}{2}, x_A) trong đoạn chữ thường.
+const MATH_FUNCTIONS = /^(sin|cos|tan|cot|log|ln|lim|max|min)$/;
+
+function isMathToken(token: string): boolean {
+  if (/[À-ỹ]/.test(token)) return false;
+  const bare = token.replace(/\\[a-zA-Z]+/g, '').replace(/[.,;:?!]+$/, '');
+  const words = bare.match(/[a-zA-Z]{2,}/g) ?? [];
+  if (/[\\^_]/.test(token)) return words.every((w) => w.length <= 3);
+  // "4ac", "2xy" là tích số; "ta", "cho" đứng một mình là chữ thường
+  const isProduct = /^[-(]*\d+[a-z]{1,3}[).,;]*$/.test(token);
+  return words.every((w) => isProduct || /^[A-Z]{2,3}$/.test(w) || MATH_FUNCTIONS.test(w));
+}
+
+function braceDepth(s: string): number {
+  return (s.match(/(?<!\\)\{/g)?.length ?? 0) - (s.match(/(?<!\\)\}/g)?.length ?? 0);
+}
+
+function parenDepth(s: string): number {
+  return (s.match(/\(/g)?.length ?? 0) - (s.match(/\)/g)?.length ?? 0);
+}
+
+function splitBareMath(text: string): Segment[] {
+  if (!/[\\^_]/.test(text)) return [{ type: 'text', content: text }];
+  const out: Segment[] = [];
+  let plain = '';
+  let run = '';
+
+  const flush = () => {
+    const [, lead, core, tail] = /^(\s*)([\s\S]*?)([\s.,;:?!]*)$/.exec(run)!;
+    let ok = /\\[a-zA-Z]+|\^|_(\{|[A-Za-z0-9])/.test(core);
+    if (ok) {
+      try {
+        katex.renderToString(core, { throwOnError: true, strict: false });
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      out.push({ type: 'text', content: plain + lead }, { type: 'inline-math', content: core });
+      plain = tail;
+    } else {
+      plain += run;
+    }
+    run = '';
+  };
+
+  for (const token of text.split(/(\s+)/)) {
+    const insideBraces = braceDepth(run) > 0;
+    if (/^\s*$/.test(token)) {
+      if (run) run += token;
+      else plain += token;
+    } else if (insideBraces || (isMathToken(token) && !(!run && /^[a-z0-9][).]$/.test(token)))) {
+      run += token;
+      // Dấu câu kết thúc công thức
+      if (/[.;:?!]$/.test(token) && braceDepth(run) <= 0 && parenDepth(run) <= 0) flush();
+    } else {
+      flush();
+      plain += token;
+    }
+  }
+  flush();
+  if (plain) out.push({ type: 'text', content: plain });
+  return out;
+}
+
 function renderLatex(expr: string, displayMode: boolean): string {
   try {
     return katex.renderToString(expr, {
@@ -71,7 +136,9 @@ function renderLatex(expr: string, displayMode: boolean): string {
 }
 
 export const MathText: React.FC<MathTextProps> = ({ text, className = '' }) => {
-  const segments = splitMathSegments(text);
+  const segments = splitMathSegments(text).flatMap((seg) =>
+    seg.type === 'text' ? splitBareMath(seg.content) : [seg]
+  );
 
   if (segments.length === 0) {
     return null;
