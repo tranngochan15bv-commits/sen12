@@ -5,6 +5,7 @@ import { evaluateRecordStatus, getReviewBucket, scheduleReview } from '../utils/
 import { markAttempt } from '../services/geminiClient';
 import { compressImageFile } from '../utils/imageCompression';
 import { MathText } from './MathText';
+import { AttachmentImage } from './AttachmentImage';
 import { StatusIndicator } from './StatusIndicator';
 
 interface ReviewViewProps {
@@ -213,6 +214,17 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             <div className="text-base font-medium text-[#173D24]">
               <MathText text={activeRecord.promptText || activeRecord.ocrText} />
             </div>
+            {/* Chỉ hiện ảnh ĐỀ BÀI, không hiện ảnh bài làm hay đáp án cũ */}
+            {activeRecord.attachments
+              .filter((att) => att.kind === 'question')
+              .map((att) => (
+                <AttachmentImage
+                  key={att.id}
+                  src={att.dataUrl}
+                  alt={att.fileName}
+                  className="w-full max-h-[70vh] object-contain bg-white rounded-lg border border-[#E7E5D8]"
+                />
+              ))}
           </div>
 
           {/* Step 2: New Attempt */}
