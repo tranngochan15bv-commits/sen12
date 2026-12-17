@@ -48,3 +48,42 @@ export interface AnalysisKnowledge {
 //   errorAnalysis?: AnalysisErrorItem[];
 //   knowledge?: AnalysisKnowledge;
 ```
+
+---
+
+# Bổ sung v1.3
+
+```ts
+export type QuestionType =
+  | 'true_false' | 'multiple_choice' | 'short_answer' | 'essay' | 'multi_part'
+  | 'proof' | 'fill_blank' | 'calculation' | 'reading_comprehension' | 'mixed';
+
+export interface QuestionStructureItem {
+  part: string; partType: string; content: string;
+  sharedData: string; dependsOnParts: string; // '' nếu độc lập
+}
+
+export interface TrueFalseStatement {
+  part: string;
+  statement: string;
+  studentReasoning: string;
+  studentChoice: 'true' | 'false' | 'none' | 'unclear';        // dữ liệu gốc, không bao giờ bị ghi đè
+  verifiedTruthValue: 'true' | 'false' | 'undetermined';       // AI tự xác minh
+  choiceCorrectness: 'correct' | 'incorrect' | 'not_answered' | 'unclear'; // server tính lại
+  calculationCorrectness: 'correct' | 'incorrect' | 'no_calculation' | 'unclear';
+  explanation: string;
+  correction: string;
+}
+
+// AnalysisErrorItem: thêm
+//   cause: 'calculation_error' | 'conceptual_error' | 'logical_error' | 'conclusion_error';
+//   (not_enough_evidence không xuất hiện ở đây vì đã chuyển sang uncertainties)
+
+// analysis: thêm (optional vì bản ghi cũ chưa có)
+//   questionType?: QuestionType;
+//   questionStructure?: QuestionStructureItem[];
+//   statements?: TrueFalseStatement[];
+
+// AnalysisKnowledge.overview[] và formulas[]: thêm forPart: string  // '' = dùng chung cả bài
+// GeminiExecutionMeta: thêm cached?: boolean
+```

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
 import type { GeminiModelId } from '../src/types/sen.ts';
 
@@ -326,6 +327,36 @@ Nguyên tắc cốt lõi:
 export interface GeminiExecutionMeta {
   usedModel: GeminiModelId;
   latencyMs: number;
+  cached?: boolean;
+}
+
+// ---- Tiền xử lý rẻ (không gọi API): gợi ý cấu trúc đề để model kiểm tra lại ----
+export function detectQuestionHint(text: string): string {
+  const t = text || '';
+  const labels = Array.from(
+    new Set(Array.from(t.matchAll(/(?:^|\n|\s)([a-hA-H])\)\s/g), (m) => m[1].toLowerCase()))
+  );
+  const hints: string[] = [];
+  if (labels.length >= 2) hints.push(`phát hiện các ý/nhận định: ${labels.join(', ')}`);
+  if (/đúng\s*\/\s*sai|đúng hay sai|mệnh đề|nhận định/i.test(t)) {
+    hints.push('có từ khóa Đúng/Sai (có thể là dạng Đúng/Sai, cần tự xác nhận)');
+  }
+  if ((t.match(/(?:^|\n)\s*[A-D][.)]\s/g) ?? []).length >= 3) {
+    hints.push('có các phương án A/B/C/D (có thể là trắc nghiệm)');
+  }
+  return hints.length ? hints.join('; ') : 'không có tín hiệu cấu trúc đặc biệt';
+}
+
+// ---- Cache kết quả phân tích: cùng đề, cùng bài làm, cùng cấu hình thì không gọi lại API ----
+const ANALYSIS_CACHE_TTL_MS = 60 * 60 * 1000;
+const ANALYSIS_CACHE_MAX = 50;
+const analysisCache = new Map<
+  string,
+  { at: number; result: Record<string, unknown>; usedModel: GeminiModelId }
+>();
+
+function analysisCacheKey(payload: unknown): string {
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
 export async function suggestMetadataWithGemini(
@@ -405,10 +436,28 @@ function asRecords(value: unknown): LooseRecord[] {
   return Array.isArray(value) ? (value as LooseRecord[]) : [];
 }
 
-// Không tin hoàn toàn vào việc model tự đánh số hay tự phân loại lỗi:
-// 1) Đánh số lại bước từ 1 cho từng ý (và từng trường hợp) và tạo mảng phẳng "steps" cho giao diện cũ.
-// 2) Lỗi sớm nhất theo thứ tự bài làm không thể là lỗi kéo theo hoặc lỗi độc lập.
-// 3) Bài làm không có ý nào sai thì không giữ lỗi do model tự tạo.
+// Không tin hoàn toàn vào việc model tự đánh số, tự phân loại lỗi hay tự chấm lựa chọn:
+// 1) Đánh số lại bước từ 1 cho từng ý (và từng trường hợp), tạo mảng phẳng "steps" cho giao diện cũ.
+// 2) Đúng/Sai: tự tính lại "choiceCorrectness" từ lựa chọn thật của học sinh và giá trị đã xác minh,
+//    rồi đồng bộ "verdict" trong partResults. KHÔNG bao giờ ghi đè studentAnswer / studentChoice.
+// 3) Lỗi sớm nhất theo thứ tự bài làm không thể là lỗi kéo theo hay lỗi độc lập.
+// 4) Mục "not_enough_evidence" không phải lỗi: chuyển sang uncertainties.
+// 5) Không có ý nào sai (cả lựa chọn lẫn phép tính) thì không giữ lỗi do model tự tạo.
+const normPart = (v: unknown) =>
+  String(v ?? '')
+    .toLowerCase()
+    .replace(/^(ý|câu)\s*/, '')
+    .replace(/[).:\s]+$/, '')
+    .trim();
+
+const TRUTH_LABEL: Record<string, string> = { true: 'Đúng', false: 'Sai' };
+const CHOICE_VERDICT: Record<string, string> = {
+  correct: 'student_correct',
+  incorrect: 'student_wrong',
+  not_answered: 'no_answer',
+  unclear: 'unclear',
+};
+
 export function normalizeAnalysis(parsed: LooseRecord): LooseRecord {
   const solution = (parsed.correctSolution ?? {}) as LooseRecord;
 
@@ -437,9 +486,44 @@ export function normalizeAnalysis(parsed: LooseRecord): LooseRecord {
     (p.steps as LooseRecord[]).map((st) => ({ ...st, part: String(p.part ?? '') }))
   );
 
-  const hasStudentError = asRecords(parsed.partResults).some((r) => r.verdict === 'student_wrong');
+  const statements = asRecords(parsed.statements).map((st) => {
+    const choice = String(st.studentChoice ?? 'unclear');
+    const truth = String(st.verifiedTruthValue ?? 'undetermined');
+    const choiceCorrectness =
+      choice === 'none'
+        ? 'not_answered'
+        : choice === 'unclear' || truth === 'undetermined'
+          ? 'unclear'
+          : choice === truth
+            ? 'correct'
+            : 'incorrect';
+    return { ...st, choiceCorrectness };
+  });
+
+  const partResults = asRecords(parsed.partResults).map((r) => {
+    const st = statements.find((x) => normPart(x.part) === normPart(r.part));
+    return st ? { ...r, verdict: CHOICE_VERDICT[st.choiceCorrectness as string] } : r;
+  });
+  for (const st of statements) {
+    if (!partResults.some((r) => normPart(r.part) === normPart(st.part))) {
+      partResults.push({
+        part: st.part,
+        correctAnswer: TRUTH_LABEL[String(st.verifiedTruthValue)] ?? '',
+        studentAnswer: TRUTH_LABEL[String(st.studentChoice)] ?? '',
+        verdict: CHOICE_VERDICT[st.choiceCorrectness as string],
+      });
+    }
+  }
+
+  const hasStudentError =
+    partResults.some((r) => r.verdict === 'student_wrong') ||
+    statements.some((st) => st.calculationCorrectness === 'incorrect');
+
+  const rawErrors = hasStudentError ? asRecords(parsed.errorAnalysis) : [];
+  const noEvidence = rawErrors.filter((e) => e.cause === 'not_enough_evidence');
   let seenRoot = false;
-  const errors = (hasStudentError ? asRecords(parsed.errorAnalysis) : [])
+  const errors = rawErrors
+    .filter((e) => e.cause !== 'not_enough_evidence')
     .map((e, i) => ({ e, i }))
     .sort(
       (a, b) =>
@@ -457,10 +541,21 @@ export function normalizeAnalysis(parsed: LooseRecord): LooseRecord {
       return e;
     });
 
+  const uncertainties = [
+    ...(Array.isArray(parsed.uncertainties) ? (parsed.uncertainties as unknown[]) : []),
+    ...noEvidence.map(
+      (e) =>
+        `Chưa đủ căn cứ${e.part ? ` (ý ${e.part})` : ''}${e.stepIndex ? ` - ${e.stepIndex}` : ''}: ${e.explanation ?? ''}`
+    ),
+  ];
+
   const result: LooseRecord = {
     ...parsed,
     correctSolution: { ...solution, parts, steps: flatSteps },
+    partResults,
+    statements,
     errorAnalysis: errors,
+    uncertainties,
   };
 
   if (errors.length > 0) {
@@ -492,9 +587,21 @@ export async function analyzeMistakeWithGemini(
     thinkingLevel: 'low' | 'medium' | 'high';
     preferredModel?: GeminiModelId;
     images?: ImageInput[];
+    bypassCache?: boolean;
   },
   options?: { apiKeyOverride?: string; client?: GoogleGenAI; signal?: AbortSignal }
 ): Promise<{ result: Record<string, unknown>; meta: GeminiExecutionMeta }> {
+  const { bypassCache, ...cacheable } = payload;
+  const cacheKey = analysisCacheKey(cacheable);
+  if (!bypassCache) {
+    const hit = analysisCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < ANALYSIS_CACHE_TTL_MS) {
+      return {
+        result: structuredClone(hit.result),
+        meta: { usedModel: hit.usedModel, latencyMs: 0, cached: true },
+      };
+    }
+  }
   const ai = options?.client ?? getGeminiClient(options?.apiKeyOverride);
 
   const depthInstruction =
@@ -516,15 +623,18 @@ Văn bản OCR bổ sung: ${payload.ocrText || 'Không có'}
 Bài làm của học sinh: ${payload.learnerAttemptText}
 Đáp án / sửa bài của giáo viên (nếu có): ${payload.teacherCorrectionText || 'Chưa có'}
 Suy nghĩ của học sinh khi làm bài: ${payload.learnerReflection || 'Không ghi chú'}
+Gợi ý tiền xử lý (chỉ để tham khảo, phải tự kiểm tra lại với đề): ${detectQuestionHint(`${payload.promptText}\n${payload.ocrText || ''}`)}
 
 Yêu cầu bắt buộc:
+- NHẬN DIỆN DẠNG BÀI TRƯỚC KHI PHÂN TÍCH. Điền "questionType" là dạng của toàn bài (true_false, multiple_choice, short_answer, essay, multi_part, proof, fill_blank, calculation, reading_comprehension; nhiều dạng kết hợp thì "mixed") và "questionStructure" cho từng câu/ý: "part" (nhãn), "partType" (dạng của riêng ý đó), "content" (yêu cầu hoặc nhận định, chép đúng), "sharedData" (dữ kiện chung hoặc riêng cần dùng, rỗng nếu không có), "dependsOnParts" (các ý mà ý này dùng kết quả, rỗng nếu độc lập). Không gộp các nhận định a, b, c, d thành một bài toán. Mỗi dạng có cách phân tích riêng: Đúng/Sai thì từng nhận định; A/B/C/D thì kiểm tra từng phương án; trả lời ngắn thì kết quả và quá trình tính; tự luận và chứng minh thì từng bước lập luận; điền khuyết thì nội dung cần điền; đọc hiểu thì câu hỏi và căn cứ trong văn bản.
+- NGUYÊN TẮC BẤT BIẾN: không bao giờ sửa, làm tròn hay "hiệu chỉnh" bài làm hoặc lựa chọn của học sinh cho khớp với đáp án. "studentAnswer", "studentChoice", "studentReasoning" chép NGUYÊN VĂN điều học sinh thực sự viết hoặc chọn (không thấy thì ghi "none" hoặc "unclear"). Kết quả bạn tự tính chỉ ghi vào "correctAnswer" và "verifiedTruthValue", phải tự kiểm chứng, không suy ngược từ lựa chọn của học sinh hay từ đáp án có sẵn. Các ý độc lập không được áp kết luận của ý này lên ý khác và không mặc định các ý phải cùng kết luận.
 - ĐỌC HẾT ĐỀ trước khi làm (cả chữ và ảnh). Ghi vào "questionParts" tất cả các ý đề yêu cầu (a, b, c, 1, 2, 3...), mỗi ý một phần tử. Nếu đề chỉ có một yêu cầu thì ghi một phần tử.
 - "correctSolution.parts" phải giải ĐỦ MỌI Ý trong "questionParts", theo đúng thứ tự, kể cả ý học sinh chưa làm hoặc làm đúng. Mỗi phần tử của "parts" là MỘT ý: "part" ghi nhãn ý (ví dụ "a"), "title" ghi yêu cầu của ý, "steps" chỉ chứa các bước của RIÊNG ý đó, "conclusion" là kết luận của ý. QUAN TRỌNG: "stepNumber" của mỗi ý BẮT ĐẦU LẠI TỪ 1 và tăng dần 1, 2, 3... trong ý đó; tuyệt đối không đánh số nối tiếp từ ý trước sang ý sau (cấm kiểu ý a có Bước 1, Bước 5 rồi ý b mới có Bước 6). Đề không chia ý thì dùng đúng một phần tử trong "parts" với "part" để trống. Ý có nhiều trường hợp thì điền "caseLabel" (ví dụ "Trường hợp 1") cho từng bước và số bước bắt đầu lại từ 1 ở mỗi trường hợp; ý không có trường hợp thì để "caseLabel" rỗng. Mỗi ý phải đi tới đáp số hoặc kết luận. Ý nào thiếu dữ kiện thì ghi vào "uncertainties", không được lặng lẽ bỏ qua. Mỗi bước là một hành động toán học hoặc một lập luận cụ thể, không gộp nhiều thao tác độc lập vào một bước.
 - Phương pháp phải giải ĐÚNG ĐIỀU ĐỀ HỎI, bằng kiến thức trực tiếp nhất và phù hợp lớp học của bài. Không chuyển sang dạng toán khác. Ví dụ: đề yêu cầu tìm trung điểm M của AB thì dùng công thức trung điểm x_M = (x_A + x_B)/2, y_M = (y_A + y_B)/2, KHÔNG trình bày cách viết phương trình đường thẳng.
 - "methods": mỗi phương pháp phải ghi trong "name" là dùng cho ý nào; không đưa phương pháp không dùng được cho ý nào của đề.
 - TỰ GIẢI đề trước, độc lập với bài làm, rồi mới đối chiếu từng bước. Trước khi nói học sinh sai, phải chép đúng nguyên văn giá trị học sinh viết và giá trị đúng, rồi so sánh: nếu hai giá trị giống nhau hoặc tương đương thì KHÔNG phải lỗi (cấm viết kiểu "nhầm -1 thay vì -1"). Chú ý dấu trừ khi đọc ảnh; chữ không rõ thì ghi vào "uncertainties", không đoán.
 - THỨ TỰ BẮT BUỘC: đọc đề (cả ảnh "Đề bài") -> tính và giải từng ý trong "correctSolution" -> điền "partResults" -> cuối cùng mới nhận xét lỗi. "correctAnswer" là kết quả bạn tự tính; "studentAnswer" chép đúng điều học sinh trả lời, không suy diễn.
-- DẠNG CÂU ĐÚNG/SAI (mỗi ý là một mệnh đề): tự tính để xác định MỆNH ĐỀ của đề là Đúng hay Sai, rồi so với lựa chọn của học sinh. Mệnh đề Sai KHÔNG có nghĩa là học sinh làm sai: học sinh chọn "Sai" cho mệnh đề sai là LÀM ĐÚNG. Trong lời giải mỗi ý kết luận đủ: "Mệnh đề Đúng/Sai; em chọn ...; em làm đúng/sai".
+- DẠNG ĐÚNG/SAI: mỗi nhận định a, b, c, d là một bài toán nhỏ ĐỘC LẬP, ghi vào "statements" (mỗi ý một phần tử): đọc nhận định, xác định kiến thức, tự tính và kiểm chứng, rồi điền "verifiedTruthValue" ("true", "false", hoặc "undetermined" nếu thiếu dữ kiện); chép "studentChoice" ("true", "false", "none", "unclear") và "studentReasoning"; đánh giá riêng quá trình tính của học sinh ở "calculationCorrectness" ("correct", "incorrect", "no_calculation", "unclear"). Ba điều sau độc lập, không được gộp: (1) nhận định đúng hay sai; (2) lựa chọn của học sinh đúng hay sai ("choiceCorrectness"): chọn Sai cho nhận định Sai là LÀM ĐÚNG, chọn Sai cho nhận định Đúng là làm sai, hệ thống sẽ tự tính lại trường này từ hai giá trị trên; (3) quá trình tính toán và lập luận. Học sinh có thể chọn đúng nhưng tính sai, hoặc tính đúng nhưng kết luận sai; khi đó vẫn ghi lỗi tương ứng ("calculation_error" hoặc "conclusion_error") vào "errorAnalysis". Nếu ý b dùng kết quả ý a (khai báo ở "dependsOnParts") thì phân biệt lỗi kế thừa (propagated_error) với lỗi tính riêng của ý b; nếu ý b giải độc lập được thì tự kiểm tra độc lập, không mặc định kết quả ý a là đúng. Trong "correctSolution", mỗi ý kết luận đủ: "Nhận định Đúng/Sai; em chọn ...; em làm đúng/sai". Đề không phải dạng Đúng/Sai thì "statements" là mảng rỗng.
 - "firstIncorrectStep" và "errorDiagnosis" chỉ nói về ý có verdict = "student_wrong", nêu rõ ý nào, học sinh trả lời gì, kết quả đúng là gì và phép tính chứng minh. Không được chỉ viết "sai so với đề bài". Không đọc được đề thì ghi vào "uncertainties" và không chấm.
 - Nếu bài làm đúng, hoặc không có bài làm: không được bịa ra lỗi. Khi đó "firstIncorrectStep.issue" ghi "Không phát hiện bước sai" (hoặc "Chưa có bài làm để đối chiếu"), "confidence" = "low", và "errorDiagnosis.category" = "other".
 - PHÂN TÍCH LỖI THEO TRÌNH TỰ, ghi vào "errorAnalysis" (mỗi lỗi một phần tử). Chỉ làm sau khi đã tự giải xong:
@@ -536,6 +646,7 @@ Yêu cầu bắt buộc:
   + Ví dụ: đề 2x + 3 = 11; học sinh viết "2x = 11 + 3 = 14" rồi "x = 14 : 2 = 7". Lỗi gốc ở bước 1 (chuyển vế không đổi dấu, đúng ra 2x = 11 - 3 = 8). Bước 2 phép chia đúng nhưng kế thừa số liệu sai nên là propagated_error. Tuyệt đối không báo bước 2 là lỗi đầu tiên chỉ vì đáp số cuối sai.
   + Mỗi lỗi phải đủ: "part" (ý nào), "stepIndex" (vị trí bước trong bài làm), "originalContent" (chép đúng nguyên văn học sinh viết), "expectedContent" (nội dung hoặc lập luận đúng), "explanation" (nguyên nhân sai), "correction" (hướng sửa).
   + "firstIncorrectStep" phải mô tả đúng lỗi "root_error" sớm nhất trong "errorAnalysis". Nếu không đủ dữ liệu để kết luận chắc chắn, đặt confidence = "low" hoặc "medium" và giải thích trong "uncertainties".
+  + "cause" phân loại nguyên nhân: "calculation_error" (tính sai), "conceptual_error" (sai kiến thức, công thức hoặc điều kiện), "logical_error" (lập luận sai), "conclusion_error" (tính đúng nhưng kết luận sai), "not_enough_evidence" (ảnh mờ hoặc thiếu dữ kiện nên chưa đủ căn cứ kết luận sai; dùng loại này thay vì đoán).
   + Bài làm đúng hoàn toàn hoặc chưa có bài làm: "errorAnalysis" là mảng rỗng, không được tự tạo lỗi.
   + Ảnh bài làm không đủ rõ để xác định một bước: không đoán, ghi "chưa đủ căn cứ" kèm vị trí bước vào "uncertainties" và không tạo lỗi cho bước đó.
 - "errorDiagnosis.category" chỉ chọn 1 trong: "conceptual", "missing_prerequisite", "misread_condition", "calculation_slip", "strategy_choice", "other".
@@ -551,7 +662,7 @@ Yêu cầu bắt buộc:
   + Không đưa lời khuyên chung (đọc kỹ đề, vẽ hình, kiểm tra lại) làm phương pháp. Không đưa phương pháp của dạng khác.
   + Phương pháp nhanh phải đúng về toán học và ra cùng đáp số với phương pháp chuẩn. Nếu dạng đó không có cách nhanh hơn thì chỉ đưa phương pháp chuẩn, không bịa thêm.
 - "knowledge": gồm hai phần ĐỘC LẬP, không được đánh đồng với nhau.
-  + Kiến thức TOÀN BÀI ("overview", "formulas", "extended"): sau khi tự giải đề từ đầu đến cuối, liệt kê TOÀN BỘ kiến thức cần cho đề, kể cả phần học sinh chưa dùng hoặc chưa làm tới (học sinh chỉ làm một phần đề thì kiến thức vẫn phải bao quát cả đề). "overview": lý thuyết nền tảng cần thiết, mỗi mục có "title" và "content". "formulas": mỗi công thức hoặc định lý có "name", "expression", "symbols" (giải thích ký hiệu), "conditions" (điều kiện áp dụng) và "example" (ví dụ minh họa ngắn). "extended": kiến thức mở rộng liên quan trực tiếp, trường hợp đặc biệt, cách vận dụng; không thêm kiến thức ngoài phạm vi chỉ để làm phần này dài hơn. Phương pháp giải đã nằm ở "methods".
+  + Kiến thức TOÀN BÀI ("overview", "formulas", "extended"): sau khi tự giải đề từ đầu đến cuối, liệt kê TOÀN BỘ kiến thức cần cho đề, kể cả phần học sinh chưa dùng hoặc chưa làm tới (học sinh chỉ làm một phần đề thì kiến thức vẫn phải bao quát cả đề). "overview": lý thuyết nền tảng cần thiết, mỗi mục có "title", "content" và "forPart" (ý sử dụng, để trống nếu dùng chung cả bài). "formulas": mỗi công thức hoặc định lý có "forPart" (như trên), "name", "expression", "symbols" (giải thích ký hiệu), "conditions" (điều kiện áp dụng) và "example" (ví dụ minh họa ngắn). "extended": kiến thức mở rộng liên quan trực tiếp, trường hợp đặc biệt, cách vận dụng; không thêm kiến thức ngoài phạm vi chỉ để làm phần này dài hơn. Phương pháp giải đã nằm ở "methods".
   + Kiến thức CẦN KHẮC PHỤC ("remediation"): chỉ gồm kiến thức học sinh thực sự sai hoặc còn thiếu, rút ra từ "errorAnalysis": "topic" là nội dung cần ôn, "gap" là lỗ hổng cụ thể (công thức áp dụng sai, điều kiện bị bỏ sót, khái niệm chưa hiểu), "reviewAdvice" là nên ôn lại gì, "relatedError" ghi lỗi liên quan (ví dụ "Ý b - bước 2"). Bài làm đúng hoặc chưa có bài làm thì "remediation" là mảng rỗng.
   + Không bịa công thức, định lý hoặc dữ kiện.
 - "similarExercises": tạo đúng 5 bài tập theo 5 bậc: "foundation", "near_transfer", "variation", "mixed_application", "challenge". Lưu answerKey và rubric tách riêng để giao diện ẩn đi trước khi học sinh nộp bài.
@@ -578,6 +689,69 @@ Yêu cầu bắt buộc:
               schemaVersion: { type: 'string' },
               questionSummary: { type: 'string' },
               questionParts: { type: 'array', items: { type: 'string' } },
+              questionType: {
+                type: 'string',
+                enum: [
+                  'true_false',
+                  'multiple_choice',
+                  'short_answer',
+                  'essay',
+                  'multi_part',
+                  'proof',
+                  'fill_blank',
+                  'calculation',
+                  'reading_comprehension',
+                  'mixed',
+                ],
+              },
+              questionStructure: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    part: { type: 'string' },
+                    partType: { type: 'string' },
+                    content: { type: 'string' },
+                    sharedData: { type: 'string' },
+                    dependsOnParts: { type: 'string' },
+                  },
+                  required: ['part', 'partType', 'content', 'sharedData', 'dependsOnParts'],
+                },
+              },
+              statements: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    part: { type: 'string' },
+                    statement: { type: 'string' },
+                    studentReasoning: { type: 'string' },
+                    studentChoice: { type: 'string', enum: ['true', 'false', 'none', 'unclear'] },
+                    verifiedTruthValue: { type: 'string', enum: ['true', 'false', 'undetermined'] },
+                    choiceCorrectness: {
+                      type: 'string',
+                      enum: ['correct', 'incorrect', 'not_answered', 'unclear'],
+                    },
+                    calculationCorrectness: {
+                      type: 'string',
+                      enum: ['correct', 'incorrect', 'no_calculation', 'unclear'],
+                    },
+                    explanation: { type: 'string' },
+                    correction: { type: 'string' },
+                  },
+                  required: [
+                    'part',
+                    'statement',
+                    'studentReasoning',
+                    'studentChoice',
+                    'verifiedTruthValue',
+                    'choiceCorrectness',
+                    'calculationCorrectness',
+                    'explanation',
+                    'correction',
+                  ],
+                },
+              },
               subject: { type: 'string' },
               topic: { type: 'string' },
               correctSolution: {
@@ -666,6 +840,16 @@ Yêu cầu bắt buộc:
                       type: 'string',
                       enum: ['root_error', 'propagated_error', 'independent_error'],
                     },
+                    cause: {
+                      type: 'string',
+                      enum: [
+                        'calculation_error',
+                        'conceptual_error',
+                        'logical_error',
+                        'conclusion_error',
+                        'not_enough_evidence',
+                      ],
+                    },
                     part: { type: 'string' },
                     stepIndex: { type: 'string' },
                     studentStepOrder: { type: 'integer' },
@@ -677,6 +861,7 @@ Yêu cầu bắt buộc:
                   },
                   required: [
                     'errorType',
+                    'cause',
                     'part',
                     'stepIndex',
                     'studentStepOrder',
@@ -695,8 +880,12 @@ Yêu cầu bắt buộc:
                     type: 'array',
                     items: {
                       type: 'object',
-                      properties: { title: { type: 'string' }, content: { type: 'string' } },
-                      required: ['title', 'content'],
+                      properties: {
+                        forPart: { type: 'string' },
+                        title: { type: 'string' },
+                        content: { type: 'string' },
+                      },
+                      required: ['forPart', 'title', 'content'],
                     },
                   },
                   formulas: {
@@ -704,13 +893,14 @@ Yêu cầu bắt buộc:
                     items: {
                       type: 'object',
                       properties: {
+                        forPart: { type: 'string' },
                         name: { type: 'string' },
                         expression: { type: 'string' },
                         symbols: { type: 'string' },
                         conditions: { type: 'string' },
                         example: { type: 'string' },
                       },
-                      required: ['name', 'expression', 'symbols', 'conditions', 'example'],
+                      required: ['forPart', 'name', 'expression', 'symbols', 'conditions', 'example'],
                     },
                   },
                   extended: {
@@ -875,6 +1065,9 @@ Yêu cầu bắt buộc:
               'schemaVersion',
               'questionSummary',
               'questionParts',
+              'questionType',
+              'questionStructure',
+              'statements',
               'correctSolution',
               'partResults',
               'subject',
@@ -906,16 +1099,19 @@ Yêu cầu bắt buộc:
     throw new Error('Gemini AI không trả về kết quả phân tích.');
   }
   const parsed = normalizeAnalysis(JSON.parse(text) as Record<string, unknown>);
-  return {
-    result: {
-      ...parsed,
-      schemaVersion: (parsed.schemaVersion as string) || '1.0',
-      provider: 'gemini' as const,
-      model: usedModel,
-      createdAt: new Date().toISOString(),
-    },
-    meta: { usedModel, latencyMs },
+  const result: Record<string, unknown> = {
+    ...parsed,
+    schemaVersion: '1.3',
+    provider: 'gemini' as const,
+    model: usedModel,
+    createdAt: new Date().toISOString(),
   };
+  if (analysisCache.size >= ANALYSIS_CACHE_MAX) {
+    const oldest = analysisCache.keys().next().value;
+    if (oldest !== undefined) analysisCache.delete(oldest);
+  }
+  analysisCache.set(cacheKey, { at: Date.now(), result: structuredClone(result), usedModel });
+  return { result, meta: { usedModel, latencyMs } };
 }
 
 export async function markAttemptWithGemini(
