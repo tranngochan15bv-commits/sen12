@@ -447,6 +447,11 @@ Yêu cầu bắt buộc:
 - Nếu bài làm đúng, hoặc không có bài làm: không được bịa ra lỗi. Khi đó "firstIncorrectStep.issue" ghi "Không phát hiện bước sai" (hoặc "Chưa có bài làm để đối chiếu"), "confidence" = "low", và "errorDiagnosis.category" = "other".
 - Xác định "firstIncorrectStep": bước sai sớm nhất trong lập luận của học sinh. Nếu không đủ dữ liệu để kết luận chắc chắn, đặt confidence = "low" hoặc "medium" và giải thích trong uncertainties.
 - "errorDiagnosis.category" chỉ chọn 1 trong: "conceptual", "missing_prerequisite", "misread_condition", "calculation_slip", "strategy_choice", "other".
+- LỜI GIẢI PHẢI CHI TIẾT như giáo viên giảng cho học sinh mất gốc (áp dụng cho "correctSolution.steps", kể cả khi mức giải thích là súc tích):
+  + Mỗi bước chỉ làm MỘT việc; không gộp, không nhảy bước, không viết "tương tự", "dễ thấy", "suy ra ngay".
+  + Với mỗi ý, đi lần lượt: ghi dữ kiện và điều cần tìm; nêu công thức hoặc định lý; thay số cụ thể; biến đổi từng dòng; kết luận đáp số. Mỗi việc là một bước riêng.
+  + "expression" ghi đầy đủ phép tính của bước đó; "purpose" nói bước này để làm gì; "justification" nói vì sao được làm vậy (định lý, quy tắc nào).
+- MỖI Ý trong "questionParts" phải có phương pháp RIÊNG trong "methods" (ít nhất một phương pháp chuẩn cho từng ý). Đề có 3 ý thì tối thiểu 3 phương pháp. Không gộp nhiều ý vào một phương pháp. "questionPart" ghi ý áp dụng, "name" bắt đầu bằng ý đó (ví dụ "Ý b) ...").
 - "methods" là phần học sinh dùng để làm nhanh các bài CÙNG DẠNG, không viết chung chung:
   + Với từng ý, trước hết xác định đúng dạng bài (ví dụ: "tìm trung điểm khi biết tọa độ hai đầu mút").
   + Đưa phương pháp chuẩn (type = "standard") và phương pháp giải nhanh (type = "fast") cho đúng dạng đó: công thức tính nhanh, quy tắc nhẩm hoặc cách bấm máy tính cầm tay.
@@ -564,6 +569,7 @@ Yêu cầu bắt buộc:
                 items: {
                   type: 'object',
                   properties: {
+                    questionPart: { type: 'string' },
                     name: { type: 'string' },
                     type: { type: 'string', enum: ['standard', 'fast', 'alternative'] },
                     recognitionSignals: { type: 'array', items: { type: 'string' } },
@@ -576,6 +582,7 @@ Yêu cầu bắt buộc:
                     efficiency: { type: 'string' },
                   },
                   required: [
+                    'questionPart',
                     'name',
                     'type',
                     'recognitionSignals',
