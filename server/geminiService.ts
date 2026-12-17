@@ -444,6 +444,9 @@ Yêu cầu bắt buộc:
 - Phương pháp phải giải ĐÚNG ĐIỀU ĐỀ HỎI, bằng kiến thức trực tiếp nhất và phù hợp lớp học của bài. Không chuyển sang dạng toán khác. Ví dụ: đề yêu cầu tìm trung điểm M của AB thì dùng công thức trung điểm x_M = (x_A + x_B)/2, y_M = (y_A + y_B)/2, KHÔNG trình bày cách viết phương trình đường thẳng.
 - "methods": mỗi phương pháp phải ghi trong "name" là dùng cho ý nào; không đưa phương pháp không dùng được cho ý nào của đề.
 - TỰ GIẢI đề trước, độc lập với bài làm, rồi mới đối chiếu từng bước. Trước khi nói học sinh sai, phải chép đúng nguyên văn giá trị học sinh viết và giá trị đúng, rồi so sánh: nếu hai giá trị giống nhau hoặc tương đương thì KHÔNG phải lỗi (cấm viết kiểu "nhầm -1 thay vì -1"). Chú ý dấu trừ khi đọc ảnh; chữ không rõ thì ghi vào "uncertainties", không đoán.
+- THỨ TỰ BẮT BUỘC: đọc đề (cả ảnh "Đề bài") -> tính và giải từng ý trong "correctSolution" -> điền "partResults" -> cuối cùng mới nhận xét lỗi. "correctAnswer" là kết quả bạn tự tính; "studentAnswer" chép đúng điều học sinh trả lời, không suy diễn.
+- DẠNG CÂU ĐÚNG/SAI (mỗi ý là một mệnh đề): tự tính để xác định MỆNH ĐỀ của đề là Đúng hay Sai, rồi so với lựa chọn của học sinh. Mệnh đề Sai KHÔNG có nghĩa là học sinh làm sai: học sinh chọn "Sai" cho mệnh đề sai là LÀM ĐÚNG. Trong lời giải mỗi ý kết luận đủ: "Mệnh đề Đúng/Sai; em chọn ...; em làm đúng/sai".
+- "firstIncorrectStep" và "errorDiagnosis" chỉ nói về ý có verdict = "student_wrong", nêu rõ ý nào, học sinh trả lời gì, kết quả đúng là gì và phép tính chứng minh. Không được chỉ viết "sai so với đề bài". Không đọc được đề thì ghi vào "uncertainties" và không chấm.
 - Nếu bài làm đúng, hoặc không có bài làm: không được bịa ra lỗi. Khi đó "firstIncorrectStep.issue" ghi "Không phát hiện bước sai" (hoặc "Chưa có bài làm để đối chiếu"), "confidence" = "low", và "errorDiagnosis.category" = "other".
 - Xác định "firstIncorrectStep": bước sai sớm nhất trong lập luận của học sinh. Nếu không đủ dữ liệu để kết luận chắc chắn, đặt confidence = "low" hoặc "medium" và giải thích trong uncertainties.
 - "errorDiagnosis.category" chỉ chọn 1 trong: "conceptual", "missing_prerequisite", "misread_condition", "calculation_slip", "strategy_choice", "other".
@@ -484,6 +487,40 @@ Yêu cầu bắt buộc:
               questionParts: { type: 'array', items: { type: 'string' } },
               subject: { type: 'string' },
               topic: { type: 'string' },
+              correctSolution: {
+                type: 'object',
+                properties: {
+                  steps: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        stepNumber: { type: 'integer' },
+                        expression: { type: 'string' },
+                        purpose: { type: 'string' },
+                        justification: { type: 'string' },
+                        isKeyDecision: { type: 'boolean' },
+                      },
+                      required: ['stepNumber', 'expression', 'purpose', 'justification'],
+                    },
+                  },
+                  verification: { type: 'string' },
+                },
+                required: ['steps', 'verification'],
+              },
+              partResults: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    part: { type: 'string' },
+                    correctAnswer: { type: 'string' },
+                    studentAnswer: { type: 'string' },
+                    verdict: { type: 'string', enum: ['student_correct', 'student_wrong', 'no_answer', 'unclear'] },
+                  },
+                  required: ['part', 'correctAnswer', 'studentAnswer', 'verdict'],
+                },
+              },
               firstIncorrectStep: {
                 type: 'object',
                 properties: {
@@ -533,27 +570,6 @@ Yêu cầu bắt buộc:
                   'counterexamples',
                   'relatedConcepts',
                 ],
-              },
-              correctSolution: {
-                type: 'object',
-                properties: {
-                  steps: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        stepNumber: { type: 'integer' },
-                        expression: { type: 'string' },
-                        purpose: { type: 'string' },
-                        justification: { type: 'string' },
-                        isKeyDecision: { type: 'boolean' },
-                      },
-                      required: ['stepNumber', 'expression', 'purpose', 'justification'],
-                    },
-                  },
-                  verification: { type: 'string' },
-                },
-                required: ['steps', 'verification'],
               },
               thinkingPath: {
                 type: 'object',
@@ -673,13 +689,14 @@ Yêu cầu bắt buộc:
               'schemaVersion',
               'questionSummary',
               'questionParts',
+              'correctSolution',
+              'partResults',
               'subject',
               'topic',
               'firstIncorrectStep',
               'errorDiagnosis',
               'prerequisites',
               'deepExplanation',
-              'correctSolution',
               'thinkingPath',
               'methods',
               'methodComparison',
